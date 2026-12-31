@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Baytuleman Audio — Spiritual Bayans &amp; Media Player</title>
+  <meta name="description" content="Stream bayans and audio collections from Google Drive with playlists, sleep timer, playback speed, and Google Sign-In." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23f0c975'/%3E%3Cstop offset='1' stop-color='%2322c58b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230c1f19'/%3E%3Cpath d='M32 10l6.5 11.2L51 22l-8.5 9.8L44 45l-12-5.5L20 45l1.5-13.2L13 22l12.5-.8z' fill='none' stroke='url(%23g)' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M28 26l11 6-11 6z' fill='%23f0c975'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+  <div class="bg-orb orb-3"></div>
+
+  <div class="app-shell">
+    <!-- Mobile backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand" id="brandHome">
+        <div class="brand-emblem">
+          <svg viewBox="0 0 48 48" width="26" height="26" aria-hidden="true">
+            <path d="M24 5l5.4 9.1L40 15l-7 8.1L34.2 34 24 29.4 13.8 34 15 23.1 8 15l10.6-.9z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" />
+            <path d="M20.5 19l9 5-9 5z" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">Baytuleman</span>
+          <span class="brand-sub">Audio Sanctuary</span>
+        </div>
+      </div>
+
+      <nav class="nav-group" aria-label="Primary">
+        <div class="nav-label">Library</div>
+        <button class="nav-item active" data-view="discover">
+          <span class="nav-icon">⌂</span><span>Discover</span>
+        </button>
+        <button class="nav-item" data-view="library">
+          <span class="nav-icon">♫</span><span>All Audio</span>
+          <span class="nav-badge" id="navTrackCount">0</span>
+        </button>
+        <button class="nav-item" data-view="collections">
+          <span class="nav-icon">◈</span><span>Collections</span>
+          <span class="nav-badge" id="navFolderCount">0</span>
+        </button>
+      </nav>
+
+      <nav class="nav-group" aria-label="Personal">
+        <div class="nav-label">Personal</div>
+        <button class="nav-item" data-view="playlists">
+          <span class="nav-icon">≡</span><span>My Playlists</span>
+          <span class="nav-badge gold" id="navPlaylistCount" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="favorites">
+          <span class="nav-icon">♥</span><span>Favorites</span>
+        </button>
+        <button class="nav-item" data-view="recent">
+          <span class="nav-icon">◷</span><span>Recently Played</span>
+        </button>
+      </nav>
+
+      <nav class="nav-group" aria-label="Quick Folders" id="sidebarFoldersGroup">
+        <div class="nav-label">Drive Folders</div>
+        <div id="sidebarFoldersList" class="sidebar-folders"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item setup-nav-btn" data-view="setup">
+          <span class="status-dot" id="setupStatusDot"></span>
+          <span>Drive Setup</span>
+          <span class="nav-tag" id="setupStatusLabel">Pending</span>
+        </button>
+        <button class="btn-create-pl-side" id="btnNewPlaylistSide">
+          <span>＋</span> New Playlist
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-column">
+      <header class="topbar">
+        <button class="icon-btn mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle Menu">☰</button>
+
+        <div class="search-wrap">
+          <span class="search-icon">⌕</span>
+          <input type="search" id="searchInput" placeholder="Search bayans, titles, or folders... ( / )" autocomplete="off" />
+          <button class="search-clear" id="searchClear" hidden aria-label="Clear search">×</button>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="pill-btn sync-btn" id="syncBtn" title="Sync all audio from Google Drive">
+            <span class="sync-icon" id="syncIcon">↻</span>
+            <span class="hide-sm">Sync Drive</span>
+          </button>
+
+          <div id="authArea" class="auth-area">
+            <button class="pill-btn gold-btn" id="openSignInBtn">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path fill="currentColor" d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"/>
+              </svg>
+              <span>Sign In</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="content" id="mainContent">
+        <div id="viewRoot"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Persistent Bottom Audio Player -->
+  <footer class="player-bar" id="playerBar">
+    <div class="seek-track-top" id="seekBarTop" role="slider" aria-label="Seek audio" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="seek-buffer" id="seekBuffer"></div>
+      <div class="seek-fill" id="seekFill"></div>
+      <div class="seek-thumb" id="seekThumb"></div>
+    </div>
+
+    <div class="player-inner">
+      <!-- Track Info -->
+      <div class="player-track" id="openNowPlaying">
+        <div class="player-art" id="playerArt">
+          <div class="mini-eq" id="miniEq"><span></span><span></span><span></span></div>
+          <svg viewBox="0 0 36 36" width="22" height="22" class="art-icon" id="playerArtIcon">
+            <path d="M18 4l4 6.8L30 11.5l-5.3 6 1 8L18 22l-7.7 3.5 1-8L6 11.5l8-.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="player-meta">
+          <div class="player-title" id="playerTitle">Select a bayan to play</div>
+          <div class="player-sub" id="playerSub">Google Drive · byans collection</div>
+        </div>
+        <button class="icon-btn player-fav-btn" id="playerFavBtn" title="Favorite (L)" aria-label="Toggle favorite">♡</button>
+        <button class="icon-btn player-pl-btn" id="playerAddPlBtn" title="Add to playlist" aria-label="Add to playlist">＋</button>
+      </div>
+
+      <!-- Center Controls -->
+      <div class="player-controls-wrap">
+        <div class="player-controls">
+          <button class="icon-btn ctrl-sm" id="shuffleBtn" title="Shuffle (S)" aria-label="Toggle shuffle">⇄</button>
+          <button class="icon-btn ctrl-sm" id="back15Btn" title="Rewind 15s (←)" aria-label="Rewind 15 seconds">↺<small>15</small></button>
+          <button class="icon-btn" id="prevBtn" title="Previous (Shift+←)" aria-label="Previous track">⏮</button>
+          <button class="play-btn-main" id="playPauseBtn" title="Play / Pause (Space)" aria-label="Play or pause">
+            <span id="playPauseGlyph">▶</span>
+          </button>
+          <button class="icon-btn" id="nextBtn" title="Next (Shift+→)" aria-label="Next track">⏭</button>
+          <button class="icon-btn ctrl-sm" id="fwd15Btn" title="Forward 15s (→)" aria-label="Forward 15 seconds">↻<small>15</small></button>
+          <button class="icon-btn ctrl-sm" id="repeatBtn" title="Repeat (R)" aria-label="Cycle repeat mode">⟲</button>
+        </div>
+        <div class="player-times">
+          <span id="timeCurrent">0:00</span>
+          <span class="time-sep">·</span>
+          <span id="timeDuration">0:00</span>
+          <span class="sleep-pill" id="sleepPill" hidden>☾ <span id="sleepRemaining"></span></span>
+        </div>
+      </div>
+
+      <!-- Right Tools -->
+      <div class="player-tools">
+        <select id="speedSelect" class="speed-select" title="Playback speed" aria-label="Playback speed">
+          <option value="0.5">0.5×</option>
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="1.75">1.75×</option>
+          <option value="2">2×</option>
+        </select>
+        <button class="icon-btn ctrl-sm" id="sleepTimerBtn" title="Sleep timer" aria-label="Set sleep timer">☾</button>
+        <button class="icon-btn ctrl-sm" id="queueBtn" title="Queue" aria-label="Toggle queue">☰</button>
+        <button class="icon-btn ctrl-sm" id="expandBtn" title="Now Playing & Visualizer" aria-label="Expand player">⤢</button>
+        <div class="volume-wrap">
+          <button class="icon-btn ctrl-sm" id="muteBtn" title="Mute (M)" aria-label="Toggle mute">🔊</button>
+          <input type="range" id="volumeSlider" min="0" max="1" step="0.02" value="0.9" aria-label="Volume" />
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Expanded Now Playing & Visualizer Overlay -->
+  <div class="now-playing-overlay" id="nowPlayingOverlay" hidden>
+    <div class="np-backdrop"></div>
+    <div class="np-sheet">
+      <div class="np-header">
+        <div>
+          <div class="np-eyebrow">NOW PLAYING</div>
+          <div class="np-folder" id="npFolder">byans</div>
+        </div>
+        <button class="icon-btn np-close" id="npCloseBtn" aria-label="Close Now Playing">✕</button>
+      </div>
+
+      <div class="np-center">
+        <div class="np-medallion" id="npMedallion">
+          <div class="np-ring"></div>
+          <svg viewBox="0 0 120 120" class="np-star" aria-hidden="true">
+            <path d="M60 10l12 22 25 3-17 18 3 25-23-11-23 11 3-25-17-18 25-3z" fill="none" stroke="url(#npGold)" stroke-width="2" stroke-linejoin="round" />
+            <circle cx="60" cy="60" r="24" fill="none" stroke="url(#npGold)" stroke-width="1.2" opacity="0.55" />
+            <defs>
+              <linearGradient id="npGold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f6d893"/>
+                <stop offset="100%" stop-color="#22c58b"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+
+        <h2 class="np-title" id="npTitle">Select a bayan to play</h2>
+        <p class="np-meta" id="npMeta">—</p>
+
+        <canvas id="visualizerCanvas" class="visualizer-canvas" width="640" height="120"></canvas>
+
+        <div class="np-actions">
+          <button class="pill-btn" id="npFavBtn">♡ Favorite</button>
+          <button class="pill-btn" id="npAddPlBtn">＋ Add to Playlist</button>
+          <a class="pill-btn" id="npDownloadLink" href="#" target="_blank" rel="noopener" hidden>↓ Download</a>
+          <a class="pill-btn" id="npDriveLink" href="#" target="_blank" rel="noopener" hidden>↗ Open in Drive</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Queue Drawer -->
+  <aside class="queue-drawer" id="queueDrawer" aria-label="Up Next Queue">
+    <div class="drawer-header">
+      <div>
+        <h3>Up Next</h3>
+        <span class="drawer-sub" id="queueCount">0 tracks</span>
+      </div>
+      <div class="drawer-actions">
+        <button class="text-btn" id="clearQueueBtn">Clear</button>
+        <button class="icon-btn" id="closeQueueBtn" aria-label="Close Queue">✕</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="queueList"></div>
+  </aside>
+
+  <!-- Modal Root -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal-card" id="modalCard" role="dialog" aria-modal="true">
+      <button class="icon-btn modal-close" id="modalCloseBtn" aria-label="Close modal">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <audio id="audioEl" preload="metadata"></audio>
+  <script src="/app.js"></script>
+</body>
+</html>

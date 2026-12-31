@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: baytuleman-audio
+    runtime: python
+    plan: free
+    buildCommand: ""
+    startCommand: python3 server.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: GOOGLE_DRIVE_FOLDER_ID
+        value: 1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o
+      - key: GOOGLE_DRIVE_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: STREAM_MODE
+        value: direct
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: ADMIN_EMAILS
+        value: aaquibdata@gmail.com

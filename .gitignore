@@ -1,0 +1,17 @@
+# Secrets & local config
+.env
+.env.local
+
+# SQLite database & local runtime data
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
