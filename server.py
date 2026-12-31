@@ -743,10 +743,11 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             folders_out = []
             for f in folders_rows:
                 desc = collect_descendants(f["id"])
+                display_name = "Baytul-Eman" if f["parent_id"] is None and f["name"].lower() == "byans" else f["name"]
                 folders_out.append(
                     {
                         "id": f["id"],
-                        "name": f["name"],
+                        "name": display_name,
                         "parentId": f["parent_id"],
                         "depth": f["depth"],
                         "directCount": direct_counts.get(f["id"], 0),
@@ -1277,7 +1278,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ctype.startswith(("text/", "application/javascript", "application/json", "image/svg")) else ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache" if target.suffix == ".html" else "public, max-age=300")
+        self.send_header("Cache-Control", "no-cache" if target.suffix in {".html", ".js", ".css"} else "public, max-age=300")
         self.end_headers()
         self.wfile.write(data)
 
