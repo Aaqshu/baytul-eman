@@ -276,7 +276,6 @@
     $("npTitle").textContent = st.title || "Live Bayan";
     $("npFolder").textContent = `● LIVE · ${st.speaker || "Baytul-Eman"}`;
     $("npMeta").textContent = `${st.listeners || 0} listening live`;
-    $("npDownloadLink").hidden = true;
     highlightPlayingRows();
     toast("Joined live broadcast!", "ok");
   }
@@ -827,12 +826,11 @@
 
     if (!track.isPlayable) {
       openModal(`
-        <h3>WMA Audio File</h3>
-        <p><strong>${escapeHtml(track.title)}</strong> is in <code>.wma</code> format, which web browsers cannot play natively.</p>
-        <p style="font-size:0.83rem;">Download it below to listen in your device's media player.</p>
+        <h3>Audio Format Not Supported</h3>
+        <p><strong>${escapeHtml(track.title)}</strong> is in <code>.wma</code> format, which web browsers cannot play directly.</p>
+        <p style="font-size:0.83rem;">Please check back once an MP3 version is available for streaming.</p>
         <div class="modal-actions">
-          <button class="pill-btn" id="wmaClose">Close</button>
-          <a class="pill-btn gold-btn" href="${escapeHtml(track.downloadUrl)}">↓ Download Audio</a>
+          <button class="pill-btn gold-btn" id="wmaClose">Close</button>
         </div>
       `);
       $("wmaClose").onclick = closeModal;
@@ -938,13 +936,6 @@
     $("npTitle").textContent = t ? t.title : "Select a bayan to play";
     $("npFolder").textContent = t ? t.collection : "Baytul-Eman";
     $("npMeta").textContent = t ? `${t.ext.toUpperCase()} · ${formatBytes(t.sizeBytes)}${t.modifiedTime ? ` · ${formatDate(t.modifiedTime)}` : ""}` : "—";
-    const dl = $("npDownloadLink");
-    if (t) {
-      dl.href = t.downloadUrl;
-      dl.hidden = false;
-    } else {
-      dl.hidden = true;
-    }
     updatePlayerFavUI();
   }
 
@@ -1458,7 +1449,7 @@
         <div class="chip-row">
           <button class="chip ${state.formatFilter === "all" ? "active" : ""}" data-fmt="all">All (${trackCount})</button>
           <button class="chip ${state.formatFilter === "mp3" ? "active" : ""}" data-fmt="mp3">MP3 Playable</button>
-          <button class="chip ${state.formatFilter === "wma" ? "active" : ""}" data-fmt="wma">WMA Download</button>
+          <button class="chip ${state.formatFilter === "wma" ? "active" : ""}" data-fmt="wma">WMA</button>
         </div>
         <select class="select-sm" id="sortSelect" aria-label="Sort tracks">
           <option value="name" ${state.sortBy === "name" ? "selected" : ""}>Sort: Title (A–Z)</option>
@@ -1515,8 +1506,8 @@
               : "";
             return `
             <div class="track-row ${isPlaying ? "playing" : ""} ${t.isPlayable ? "" : "wma-row"}" data-track-id="${escapeHtml(t.id)}">
-              <div class="tr-idx" data-play-idx="${idx}" title="${t.isPlayable ? "Play" : "WMA Download"}">
-                ${isPlaying ? "♫" : t.isPlayable ? idx + 1 : "↓"}
+              <div class="tr-idx" data-play-idx="${idx}" title="${t.isPlayable ? "Play" : "Unavailable in browser"}">
+                ${isPlaying ? "♫" : t.isPlayable ? idx + 1 : "♪"}
               </div>
               <div class="tr-main" data-play-idx="${idx}">
                 <div class="tr-title">${escapeHtml(t.title)}</div>
@@ -1531,7 +1522,7 @@
                 ${
                   opts.onRemoveLabel
                     ? `<button class="icon-btn" data-rm-idx="${idx}" title="${escapeHtml(opts.onRemoveLabel)}" style="color:var(--danger);">×</button>`
-                    : `<a class="icon-btn" href="${escapeHtml(t.downloadUrl)}" target="_blank" rel="noopener" title="Download">↓</a>`
+                    : ""
                 }
               </div>
             </div>
@@ -2353,7 +2344,7 @@
                     </div>
                     <span class="status-pill ${escapeHtml(u.status)}">${escapeHtml(u.status)}</span>
                   </div>
-                  ${u.status !== "rejected" && u.storageMode === "staging" ? `<audio controls preload="none" class="upload-preview-audio" src="/api/admin/uploads/preview/${u.id}"></audio>` : ""}
+                  ${u.status !== "rejected" && u.storageMode === "staging" ? `<audio controls controlsList="nodownload" preload="none" class="upload-preview-audio" src="/api/admin/uploads/preview/${u.id}"></audio>` : ""}
                   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
                     ${
                       u.status === "pending"

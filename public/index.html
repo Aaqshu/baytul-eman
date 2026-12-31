@@ -221,7 +221,6 @@
         <div class="np-actions">
           <button class="pill-btn" id="npFavBtn">♡ Favorite</button>
           <button class="pill-btn" id="npAddPlBtn">＋ Add to Playlist</button>
-          <a class="pill-btn" id="npDownloadLink" href="#" hidden>↓ Download</a>
         </div>
       </div>
     </div>
@@ -253,7 +252,7 @@
   <!-- Toast Container -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <audio id="audioEl" preload="metadata"></audio>
+  <audio id="audioEl" preload="metadata" controlsList="nodownload"></audio>
   <script src="/app.js"></script>
 </body>
 </html>

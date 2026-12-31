@@ -958,14 +958,12 @@ def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> d
         uid = tid.split(":", 1)[1]
         if is_playable:
             stream_url = f"/api/uploads/stream/{urllib.parse.quote(uid)}"
-        download_url = f"/api/uploads/stream/{urllib.parse.quote(uid)}?download=1"
     else:
         if is_playable and DRIVE_API_KEY:
             if STREAM_MODE == "direct":
                 stream_url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(tid)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
             else:
                 stream_url = f"/api/stream/{urllib.parse.quote(tid)}"
-        download_url = f"/api/download/{urllib.parse.quote(tid)}"
     item = {
         "id": tid,
         "name": row["name"],
@@ -978,7 +976,6 @@ def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> d
         "modifiedTime": row["modified_time"] or "",
         "isPlayable": is_playable,
         "streamUrl": stream_url,
-        "downloadUrl": download_url,
         "isFavorite": tid in favorite_ids if favorite_ids is not None else False,
     }
     if progress_map and tid in progress_map:
@@ -1134,7 +1131,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         elif path == "/api/admin/uploads":
             self.handle_admin_list_uploads()
         elif re.match(r"^/api/admin/uploads/preview/(\d+)$", path):
-            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=True, as_download=False)
+            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=True)
         elif path == "/api/admin/notifications":
             self.handle_admin_get_notifications()
         elif path == "/api/admin/drive/connect":
@@ -1144,8 +1141,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         elif path == "/api/uploads/me":
             self.handle_user_list_uploads()
         elif re.match(r"^/api/uploads/stream/(\d+)$", path):
-            dl = qs.get("download", ["0"])[0] == "1"
-            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=False, as_download=dl)
+            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=False)
         elif path == "/api/live/status":
             self.send_json(200, LIVE_HUB.status())
         elif path == "/api/live/stream":
@@ -1161,10 +1157,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.handle_get_recent()
         elif path.startswith("/api/stream/"):
             file_id = urllib.parse.unquote(path[len("/api/stream/"):])
-            self.handle_stream_proxy(file_id, as_download=False)
-        elif path.startswith("/api/download/"):
-            file_id = urllib.parse.unquote(path[len("/api/download/"):])
-            self.handle_stream_proxy(file_id, as_download=True)
+            self.handle_stream_proxy(file_id)
         elif path.startswith("/api/"):
             self.send_json(404, {"error": "API endpoint not found."})
         else:
@@ -1386,7 +1379,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         result = sync_google_drive()
         self.send_json(200, result)
 
-    def handle_stream_proxy(self, file_id: str, as_download: bool = False) -> None:
+    def handle_stream_proxy(self, file_id: str) -> None:
         if not DRIVE_API_KEY:
             self.send_json(503, {"error": "Audio service is temporarily unavailable."})
             return
@@ -1394,20 +1387,10 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Invalid audio track ID."})
             return
 
-        download_name = ""
-        if as_download:
-            conn = get_db()
-            try:
-                row = conn.execute("SELECT name FROM tracks WHERE id = ?", (file_id,)).fetchone()
-                if row and row["name"]:
-                    download_name = re.sub(r'[^\w.\- ()]+', "_", row["name"]).strip()
-            finally:
-                conn.close()
-
         url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
         headers = {"User-Agent": "BaytulEman/1.0"}
         range_hdr = self.headers.get("Range")
-        if range_hdr and not as_download:
+        if range_hdr:
             headers["Range"] = range_hdr
 
         req = urllib.request.Request(url, headers=headers)
@@ -1424,9 +1407,8 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(upstream.status)
             ct = upstream.headers.get("Content-Type", "audio/mpeg")
-            self.send_header("Content-Type", "application/octet-stream" if as_download else ct)
-            if as_download and download_name:
-                self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Disposition", "inline")
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "public, max-age=3600")
             for hdr in ("Content-Length", "Content-Range"):
@@ -1722,7 +1704,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def handle_serve_local_upload(self, upload_id: int, admin_only: bool, as_download: bool) -> None:
+    def handle_serve_local_upload(self, upload_id: int, admin_only: bool) -> None:
         if admin_only and not self.require_admin():
             return
         conn = get_db()
@@ -1749,7 +1731,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         end = file_size - 1
         status = 200
         range_hdr = self.headers.get("Range")
-        if range_hdr and not as_download:
+        if range_hdr:
             m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
             if m:
                 if m.group(1):
@@ -1762,10 +1744,8 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         length = end - start + 1
         self.send_response(status)
         ct = row["mime_type"] or mimetypes.guess_type(row["original_filename"])[0] or "audio/mpeg"
-        self.send_header("Content-Type", "application/octet-stream" if as_download else ct)
-        if as_download:
-            safe_name = re.sub(r'[^\w.\- ()]+', "_", row["original_filename"]).strip()
-            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Disposition", "inline")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if status == 206:

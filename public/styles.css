@@ -524,7 +524,7 @@ button { cursor: pointer; background: none; border: none; }
 }
 .track-row {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) minmax(130px, 0.45fr) 68px 72px 130px;
+  grid-template-columns: 42px minmax(0, 1fr) minmax(130px, 0.45fr) 68px 72px 96px;
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
@@ -584,7 +584,7 @@ button { cursor: pointer; background: none; border: none; }
 /* Header for table */
 .track-head {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) minmax(130px, 0.45fr) 68px 72px 130px;
+  grid-template-columns: 42px minmax(0, 1fr) minmax(130px, 0.45fr) 68px 72px 96px;
   gap: 12px;
   padding: 6px 14px 8px;
   font-size: 0.7rem;
