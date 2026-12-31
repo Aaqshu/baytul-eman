@@ -29,6 +29,15 @@
     gsiReady: false,
     pendingAction: null,
     admin: null,
+    adminTab: "studio", // studio | uploads | alerts
+    adminUploads: [],
+    adminPendingCount: 0,
+    adminDriveUploadReady: false,
+    adminNotifications: [],
+    adminUnreadCount: 0,
+    adminStorage: null,
+    myUploads: [],
+    myQuota: null,
     liveStatus: { isLive: false, listeners: 0 },
     isListeningLive: false,
     broadcast: {
@@ -154,10 +163,46 @@
     try {
       const data = await api("/api/admin/me");
       state.admin = data.isAdmin ? { username: data.username } : null;
+      if (state.admin) {
+        await Promise.all([loadAdminUploads(), loadAdminNotifications()]);
+      } else {
+        state.adminPendingCount = 0;
+        state.adminUnreadCount = 0;
+      }
     } catch (_) {
       state.admin = null;
     }
     updateAdminNavUI();
+  }
+
+  async function loadMyUploads() {
+    if (!state.user) return;
+    try {
+      const data = await api("/api/uploads/me");
+      state.myUploads = data.uploads || [];
+      state.myQuota = data.quota || null;
+    } catch (_) {}
+  }
+
+  async function loadAdminUploads() {
+    if (!state.admin) return;
+    try {
+      const data = await api("/api/admin/uploads");
+      state.adminUploads = data.uploads || [];
+      state.adminPendingCount = data.pendingCount || 0;
+      state.adminDriveUploadReady = !!data.driveUploadReady;
+    } catch (_) {}
+  }
+
+  async function loadAdminNotifications() {
+    if (!state.admin) return;
+    try {
+      const data = await api("/api/admin/notifications");
+      state.adminNotifications = data.notifications || [];
+      state.adminUnreadCount = data.unreadCount || 0;
+      state.adminStorage = data.storage || null;
+      if (typeof data.pendingUploads === "number") state.adminPendingCount = data.pendingUploads;
+    } catch (_) {}
   }
 
   function updateAdminNavUI() {
@@ -165,8 +210,21 @@
     const tag = $("navAdminTag");
     if (!lbl || !tag) return;
     if (state.admin) {
-      lbl.textContent = "Live Studio";
-      tag.textContent = state.broadcast.active ? "LIVE" : "ON";
+      lbl.textContent = "Admin Studio";
+      const alertTotal = (state.adminUnreadCount || 0) + (state.adminPendingCount || 0);
+      if (state.broadcast.active) {
+        tag.textContent = "LIVE";
+        tag.className = "nav-tag";
+      } else if (state.adminStorage?.isLow) {
+        tag.textContent = "LOW";
+        tag.className = "nav-tag";
+      } else if (alertTotal > 0) {
+        tag.textContent = String(alertTotal);
+        tag.className = "nav-tag";
+      } else {
+        tag.textContent = "ON";
+        tag.className = "nav-tag ok";
+      }
       tag.hidden = false;
     } else {
       lbl.textContent = "Admin Login";
@@ -1153,6 +1211,17 @@
       loadRecent().then(renderView);
       return;
     }
+    if (view === "upload" && state.user) {
+      loadMyUploads().then(renderView);
+      return;
+    }
+    if (view === "admin" && state.admin) {
+      Promise.all([loadAdminUploads(), loadAdminNotifications()]).then(() => {
+        updateAdminNavUI();
+        renderView();
+      });
+      return;
+    }
     renderView();
   }
 
@@ -1214,6 +1283,9 @@
         break;
       case "recent":
         renderRecent();
+        break;
+      case "upload":
+        renderUploadView();
         break;
       case "live":
         renderLiveView();
@@ -1952,13 +2024,214 @@
     }
   }
 
+  function renderUploadView() {
+    if (!state.user) {
+      renderAuthGate(
+        "Sign in to Upload Audio",
+        "Sign in with Google to submit your audio recordings. You can upload up to 5 files initially — once verified by an admin, 5 more slots unlock."
+      );
+      return;
+    }
+
+    const q = state.myQuota || { limit: 5, used: 0, remaining: 5, pendingCount: 0, canUpload: true, reason: "" };
+    const pct = Math.min(100, Math.round((q.used / (q.limit || 5)) * 100));
+    const folderOptions = state.folders
+      .map((f) => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.parentId === null ? "Baytul-Eman (General)" : f.name)}</option>`)
+      .join("");
+
+    viewRoot.innerHTML = `
+      <div class="section-head" style="margin-top:0;">
+        <div>
+          <h2>Upload Audio</h2>
+          <div class="sub">Share bayans, reminders, or recordings with the Baytul-Eman library</div>
+        </div>
+      </div>
+
+      <div class="quota-card">
+        <div class="quota-top">
+          <div>
+            <div style="font-weight:700;font-size:0.98rem;">Upload Allowance: ${q.remaining} of ${q.limit} remaining</div>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;">
+              ${q.pendingCount ? `${q.pendingCount} pending admin verification` : "No files waiting for verification"}
+              ${q.verifiedBatches ? ` · ${q.verifiedBatches} batch${q.verifiedBatches === 1 ? "" : "es"} verified` : ""}
+            </div>
+          </div>
+          <span class="status-pill ${q.canUpload ? "approved" : "pending"}">${q.canUpload ? "Ready" : "Waiting for Verification"}</span>
+        </div>
+        <div class="quota-bar-bg">
+          <div class="quota-bar-fill ${q.canUpload ? "" : "full"}" style="width:${pct}%;"></div>
+        </div>
+        <div style="font-size:0.78rem;color:var(--text-dim);">
+          ${q.canUpload ? "Limit: max 5 audio files at first 24 hours. After admin verifies your batch, 5 more slots unlock automatically." : escapeHtml(q.reason)}
+        </div>
+      </div>
+
+      <div class="upload-card" style="${q.canUpload ? "" : "opacity:0.65;pointer-events:none;"}">
+        <h3 style="margin:0 0 14px;font-size:1.05rem;">Submit a New Recording</h3>
+        <form id="userUploadForm">
+          <div class="dropzone" id="uploadDropzone">
+            <input type="file" id="uploadFileInput" accept=".mp3,.m4a,.wav,.ogg,.aac,.flac,.wma,audio/*" hidden />
+            <div style="font-size:1.6rem;margin-bottom:6px;">↑</div>
+            <div id="dropzoneLabel" style="font-weight:600;font-size:0.92rem;">Click to choose an audio file or drag &amp; drop here</div>
+            <div style="font-size:0.76rem;color:var(--text-dim);margin-top:4px;">MP3, M4A, WAV, OGG, AAC, FLAC, WMA · Max 100 MB per file</div>
+          </div>
+
+          <div class="upload-grid-fields">
+            <div class="form-field">
+              <label for="upTitleInput">Title</label>
+              <input id="upTitleInput" type="text" maxlength="120" placeholder="e.g., Importance of Dhikr" required />
+            </div>
+            <div class="form-field">
+              <label for="upSpeakerInput">Speaker (optional)</label>
+              <input id="upSpeakerInput" type="text" maxlength="100" placeholder="Speaker name" />
+            </div>
+            <div class="form-field">
+              <label for="upCollectionSelect">Collection</label>
+              <select id="upCollectionSelect" class="select-sm" style="width:100%;padding:10px 12px;border-radius:10px;">
+                ${folderOptions}
+              </select>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="upNotesInput">Notes (optional)</label>
+            <textarea id="upNotesInput" rows="2" maxlength="400" placeholder="Any short note for the reviewer..."></textarea>
+          </div>
+
+          <div id="uploadProgressWrap" hidden style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:5px;">
+              <span>Uploading...</span>
+              <span id="uploadProgressPct">0%</span>
+            </div>
+            <div class="quota-bar-bg"><div class="quota-bar-fill" id="uploadProgressFill" style="width:0%;"></div></div>
+          </div>
+
+          <button type="submit" class="pill-btn gold-btn" id="uploadSubmitBtn" ${q.canUpload ? "" : "disabled"}>↑ Upload for Verification</button>
+        </form>
+      </div>
+
+      <div class="section-head">
+        <div>
+          <h2>My Submissions</h2>
+          <div class="sub">${state.myUploads.length} uploaded file${state.myUploads.length === 1 ? "" : "s"}</div>
+        </div>
+      </div>
+      ${
+        state.myUploads.length
+          ? state.myUploads
+              .map(
+                (u) => `
+              <div class="upload-item-card">
+                <div class="upload-item-head">
+                  <div>
+                    <div style="font-weight:700;font-size:0.94rem;">${escapeHtml(u.title)}</div>
+                    <div style="font-size:0.78rem;color:var(--text-dim);margin-top:2px;">
+                      ${escapeHtml(u.filename)} · ${escapeHtml(u.collection)} · ${formatBytes(u.sizeBytes)} · ${escapeHtml(formatDate(u.createdAt))}
+                    </div>
+                  </div>
+                  <span class="status-pill ${escapeHtml(u.status)}">${escapeHtml(u.status === "pending" ? "Pending Review" : u.status)}</span>
+                </div>
+                ${u.adminNote ? `<div style="font-size:0.8rem;color:var(--text-muted);margin-top:8px;">Reviewer note: ${escapeHtml(u.adminNote)}</div>` : ""}
+              </div>
+            `
+              )
+              .join("")
+          : `<div class="empty-state" style="padding:32px 20px;"><p style="margin:0;">You haven't uploaded any audio files yet.</p></div>`
+      }
+    `;
+
+    if (!q.canUpload) return;
+
+    let selectedFile = null;
+    const dz = $("uploadDropzone");
+    const fi = $("uploadFileInput");
+    const label = $("dropzoneLabel");
+    const setFile = (file) => {
+      if (!file) return;
+      selectedFile = file;
+      label.textContent = `${file.name} (${formatBytes(file.size)})`;
+      if (!$("upTitleInput").value.trim()) {
+        $("upTitleInput").value = file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
+      }
+    };
+    dz.onclick = () => fi.click();
+    fi.onchange = () => setFile(fi.files?.[0]);
+    dz.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dz.classList.add("dragover");
+    });
+    dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+    dz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("dragover");
+      setFile(e.dataTransfer?.files?.[0]);
+    });
+
+    $("userUploadForm").onsubmit = (e) => {
+      e.preventDefault();
+      if (!selectedFile) {
+        toast("Please select an audio file first.", "err");
+        return;
+      }
+      if (selectedFile.size > 100 * 1024 * 1024) {
+        toast("File is larger than 100 MB.", "err");
+        return;
+      }
+      const btn = $("uploadSubmitBtn");
+      const wrap = $("uploadProgressWrap");
+      const fill = $("uploadProgressFill");
+      const pctEl = $("uploadProgressPct");
+      btn.disabled = true;
+      wrap.hidden = false;
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/uploads", true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("Content-Type", selectedFile.type || "audio/mpeg");
+      xhr.setRequestHeader("X-Upload-Filename", encodeURIComponent(selectedFile.name));
+      xhr.setRequestHeader("X-Upload-Title", encodeURIComponent($("upTitleInput").value.trim()));
+      xhr.setRequestHeader("X-Upload-Speaker", encodeURIComponent($("upSpeakerInput").value.trim()));
+      xhr.setRequestHeader("X-Upload-Folder-Id", encodeURIComponent($("upCollectionSelect").value));
+      xhr.setRequestHeader("X-Upload-Notes", encodeURIComponent($("upNotesInput").value.trim()));
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const p = Math.round((ev.loaded / ev.total) * 100);
+          fill.style.width = `${p}%`;
+          pctEl.textContent = `${p}%`;
+        }
+      };
+      xhr.onload = async () => {
+        btn.disabled = false;
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText || "{}");
+        } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          toast("Uploaded! Pending admin verification.", "ok");
+          await loadMyUploads();
+          renderUploadView();
+        } else {
+          toast(data.error || "Upload failed.", "err");
+          wrap.hidden = true;
+        }
+      };
+      xhr.onerror = () => {
+        btn.disabled = false;
+        wrap.hidden = true;
+        toast("Network error during upload.", "err");
+      };
+      xhr.send(selectedFile);
+    };
+  }
+
   function renderAdminView() {
     if (!state.admin) {
       viewRoot.innerHTML = `
         <div class="admin-login-card">
           <div class="eyebrow">✦ Broadcaster Access</div>
           <h2>Admin Login</h2>
-          <p>Sign in with your administrator credentials to start a live microphone audio broadcast on Baytul-Eman.</p>
+          <p>Sign in with your administrator credentials to manage live broadcasts, verify audio uploads, and check storage alerts.</p>
           <form id="adminLoginForm">
             <div class="form-field">
               <label for="adminUserInput">Username</label>
@@ -1982,6 +2255,7 @@
             body: JSON.stringify({ username, password }),
           });
           state.admin = { username: data.username };
+          await Promise.all([loadAdminUploads(), loadAdminNotifications()]);
           updateAdminNavUI();
           toast(`Welcome, ${data.username}! Admin Studio ready.`, "ok");
           renderAdminView();
@@ -1994,10 +2268,162 @@
 
     const b = state.broadcast;
     const st = state.liveStatus || {};
+    const storage = state.adminStorage;
+    const lowBanner =
+      storage && storage.isLow
+        ? `<div class="alert-card low_space unread" style="margin-bottom:16px;">
+            <strong style="color:#ff9aa1;">⚠ Low Storage Space Alert — ${storage.freeGb.toFixed(2)} GB Remaining</strong>
+            <div style="font-size:0.82rem;color:var(--text-muted);margin-top:3px;">
+              Free space is below 1 GB (${storage.freeGb.toFixed(2)} GB left of ${storage.limitGb.toFixed(2)} GB). Free up space before approving more uploads.
+            </div>
+          </div>`
+        : "";
+
+    let tabBody = "";
+    if (state.adminTab === "studio") {
+      tabBody = `
+        <div class="studio-grid">
+          <div class="studio-card">
+            <h3>Broadcast Settings</h3>
+            <div class="form-field">
+              <label for="studioTitleInput">Session Title</label>
+              <input id="studioTitleInput" type="text" maxlength="120" placeholder="e.g., Live Jumu'ah Bayan" value="${escapeHtml(st.title || "Live Bayan")}" ${b.active ? "disabled" : ""} />
+            </div>
+            <div class="form-field">
+              <label for="studioSpeakerInput">Speaker / Host</label>
+              <input id="studioSpeakerInput" type="text" maxlength="100" placeholder="e.g., Baytul-Eman" value="${escapeHtml(st.speaker || "Baytul-Eman")}" ${b.active ? "disabled" : ""} />
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+              ${
+                b.active
+                  ? `<button class="pill-btn danger-btn" id="stopLiveBtn" style="flex:1;padding:11px;">⏹ End Broadcast</button>
+                     <button class="pill-btn" id="muteMicBtn" style="padding:11px 16px;">${b.muted ? "🔇 Unmute Mic" : "🎙 Mute Mic"}</button>`
+                  : `<button class="pill-btn live-btn" id="goLiveBtn" style="flex:1;padding:12px;">🎙 Go Live from Microphone</button>`
+              }
+            </div>
+            <p style="font-size:0.78rem;color:var(--text-dim);margin:14px 0 0;line-height:1.5;">
+              Your browser will ask for microphone permission. Keep this tab open while broadcasting — listeners can join immediately from <strong>Discover</strong> or <strong>Live Now</strong>.
+            </p>
+          </div>
+
+          <div class="studio-card">
+            <h3>Microphone Monitor</h3>
+            <canvas id="micCanvas" class="mic-canvas" width="520" height="112"></canvas>
+            <div class="studio-stats">
+              <div class="studio-stat">
+                <strong id="studioElapsed">${b.active ? formatTime((Date.now() - b.startedMs) / 1000) : "0:00"}</strong>
+                <span>Duration</span>
+              </div>
+              <div class="studio-stat">
+                <strong id="studioListeners">${st.listeners || 0}</strong>
+                <span>Listeners</span>
+              </div>
+              <div class="studio-stat">
+                <strong id="studioBytes">${formatBytes(b.bytesSent)}</strong>
+                <span>Streamed</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (state.adminTab === "uploads") {
+      tabBody = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap;">
+          <div style="font-size:0.84rem;color:var(--text-muted);">
+            Storage destination: <strong>${state.adminDriveUploadReady ? "Google Drive Cloud (connected)" : "Local staging (add GOOGLE_CLIENT_SECRET + GOOGLE_DRIVE_REFRESH_TOKEN in .env for direct Drive uploads)"}</strong>
+          </div>
+          <button class="pill-btn" id="refreshAdminUploadsBtn">↻ Refresh Queue</button>
+        </div>
+        ${
+          state.adminUploads.length
+            ? state.adminUploads
+                .map(
+                  (u) => `
+                <div class="upload-item-card">
+                  <div class="upload-item-head">
+                    <div>
+                      <div style="font-weight:700;font-size:0.96rem;">${escapeHtml(u.title)}</div>
+                      <div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;">
+                        By <strong>${escapeHtml(u.userName)}</strong> (${escapeHtml(u.userEmail)}) · ${escapeHtml(u.collection)} · ${formatBytes(u.sizeBytes)} · ${escapeHtml(u.ext.toUpperCase())}
+                      </div>
+                      <div style="font-size:0.74rem;color:var(--text-dim);margin-top:2px;">
+                        File: ${escapeHtml(u.filename)} · User batch: ${u.userQuota?.used || 0}/${u.userQuota?.limit || 5} used (${u.userQuota?.pendingCount || 0} pending)
+                      </div>
+                      ${u.notes ? `<div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">User note: ${escapeHtml(u.notes)}</div>` : ""}
+                    </div>
+                    <span class="status-pill ${escapeHtml(u.status)}">${escapeHtml(u.status)}</span>
+                  </div>
+                  ${u.status !== "rejected" && u.storageMode === "staging" ? `<audio controls preload="none" class="upload-preview-audio" src="/api/admin/uploads/preview/${u.id}"></audio>` : ""}
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                    ${
+                      u.status === "pending"
+                        ? `<button class="pill-btn emerald-btn" data-approve-id="${u.id}">✓ Approve &amp; Publish</button>
+                           <button class="pill-btn danger-btn" data-reject-id="${u.id}">✗ Reject</button>`
+                        : ""
+                    }
+                    ${
+                      u.userQuota && !u.userQuota.canUpload
+                        ? `<button class="pill-btn gold-btn" data-unlock-uid="${u.userId}">🔓 Unlock Next 5 for ${escapeHtml(u.userName.split(" ")[0])}</button>`
+                        : ""
+                    }
+                  </div>
+                </div>
+              `
+                )
+                .join("")
+            : `<div class="empty-state" style="padding:36px 20px;"><h3>No uploads yet</h3><p style="margin:0;">When users upload audio files, they will appear here for your verification.</p></div>`
+        }
+      `;
+    } else {
+      const s = storage || { limitGb: 0, usedGb: 0, freeGb: 0, isLow: false, source: "local", driveUploadReady: false };
+      const usedPct = s.limitGb > 0 ? Math.min(100, Math.round((s.usedGb / s.limitGb) * 100)) : 0;
+      tabBody = `
+        <div class="quota-card">
+          <div class="quota-top">
+            <div>
+              <div style="font-weight:700;font-size:1rem;">Storage Health (${s.source === "drive" ? "Google Drive" : "Server Disk"})</div>
+              <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;">
+                ${s.usedGb.toFixed(2)} GB used of ${s.limitGb.toFixed(2)} GB · <strong>${s.freeGb.toFixed(2)} GB free</strong> (alert threshold: 1.00 GB)
+              </div>
+            </div>
+            <button class="pill-btn" id="checkStorageNowBtn">↻ Check Storage Now</button>
+          </div>
+          <div class="quota-bar-bg">
+            <div class="quota-bar-fill ${s.isLow ? "low" : ""}" style="width:${usedPct}%;"></div>
+          </div>
+          <div style="font-size:0.76rem;color:var(--text-dim);">
+            ${s.driveUploadReady ? "Connected directly to Google Drive storage quota API." : "Showing server disk space until GOOGLE_CLIENT_SECRET & GOOGLE_DRIVE_REFRESH_TOKEN are added to .env for Drive quota checks."}
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:1.05rem;">Notifications (${state.adminUnreadCount} unread)</h3>
+          ${state.adminUnreadCount > 0 ? `<button class="text-btn" id="markAlertsReadBtn">Mark All Read</button>` : ""}
+        </div>
+        ${
+          state.adminNotifications.length
+            ? state.adminNotifications
+                .map(
+                  (n) => `
+                <div class="alert-card ${escapeHtml(n.type)} ${n.isRead ? "" : "unread"}">
+                  <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
+                    <strong style="font-size:0.9rem;">${n.type === "low_space" ? "⚠ " : "↑ "}${escapeHtml(n.title)}</strong>
+                    <span style="font-size:0.72rem;color:var(--text-dim);white-space:nowrap;">${escapeHtml(formatDate(n.createdAt))}</span>
+                  </div>
+                  <div style="font-size:0.82rem;color:var(--text-muted);margin-top:4px;line-height:1.45;">${escapeHtml(n.message)}</div>
+                </div>
+              `
+                )
+                .join("")
+            : `<div class="empty-state" style="padding:32px 20px;"><p style="margin:0;">No notifications yet. Low-storage warnings (&lt; 1 GB) and new upload alerts appear here.</p></div>`
+        }
+      `;
+    }
+
     viewRoot.innerHTML = `
       <div class="section-head" style="margin-top:0;">
         <div>
-          <h2>Live Broadcast Studio</h2>
+          <h2>Admin Studio</h2>
           <div class="sub">Signed in as <strong>${escapeHtml(state.admin.username)}</strong></div>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
@@ -2006,59 +2432,41 @@
         </div>
       </div>
 
-      <div class="studio-grid">
-        <div class="studio-card">
-          <h3>Broadcast Settings</h3>
-          <div class="form-field">
-            <label for="studioTitleInput">Session Title</label>
-            <input id="studioTitleInput" type="text" maxlength="120" placeholder="e.g., Live Jumu'ah Bayan" value="${escapeHtml(st.title || "Live Bayan")}" ${b.active ? "disabled" : ""} />
-          </div>
-          <div class="form-field">
-            <label for="studioSpeakerInput">Speaker / Host</label>
-            <input id="studioSpeakerInput" type="text" maxlength="100" placeholder="e.g., Baytul-Eman" value="${escapeHtml(st.speaker || "Baytul-Eman")}" ${b.active ? "disabled" : ""} />
-          </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
-            ${
-              b.active
-                ? `<button class="pill-btn danger-btn" id="stopLiveBtn" style="flex:1;padding:11px;">⏹ End Broadcast</button>
-                   <button class="pill-btn" id="muteMicBtn" style="padding:11px 16px;">${b.muted ? "🔇 Unmute Mic" : "🎙 Mute Mic"}</button>`
-                : `<button class="pill-btn live-btn" id="goLiveBtn" style="flex:1;padding:12px;">🎙 Go Live from Microphone</button>`
-            }
-          </div>
-          <p style="font-size:0.78rem;color:var(--text-dim);margin:14px 0 0;line-height:1.5;">
-            Your browser will ask for microphone permission. Keep this tab open while broadcasting — listeners can join immediately from <strong>Discover</strong> or <strong>Live Now</strong>.
-          </p>
-        </div>
+      ${lowBanner}
 
-        <div class="studio-card">
-          <h3>Microphone Monitor</h3>
-          <canvas id="micCanvas" class="mic-canvas" width="520" height="112"></canvas>
-          <div class="studio-stats">
-            <div class="studio-stat">
-              <strong id="studioElapsed">${b.active ? formatTime((Date.now() - b.startedMs) / 1000) : "0:00"}</strong>
-              <span>Duration</span>
-            </div>
-            <div class="studio-stat">
-              <strong id="studioListeners">${st.listeners || 0}</strong>
-              <span>Listeners</span>
-            </div>
-            <div class="studio-stat">
-              <strong id="studioBytes">${formatBytes(b.bytesSent)}</strong>
-              <span>Streamed</span>
-            </div>
-          </div>
-        </div>
+      <div class="studio-tabs">
+        <button class="studio-tab ${state.adminTab === "studio" ? "active" : ""}" data-admin-tab="studio">🎙 Live Studio</button>
+        <button class="studio-tab ${state.adminTab === "uploads" ? "active" : ""}" data-admin-tab="uploads">
+          ↑ Uploads Queue
+          ${state.adminPendingCount ? `<span class="tab-badge">${state.adminPendingCount}</span>` : ""}
+        </button>
+        <button class="studio-tab ${state.adminTab === "alerts" ? "active" : ""}" data-admin-tab="alerts">
+          Alerts &amp; Storage
+          ${state.adminUnreadCount ? `<span class="tab-badge alert">${state.adminUnreadCount}</span>` : ""}
+        </button>
       </div>
+
+      ${tabBody}
     `;
+
+    viewRoot.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        state.adminTab = btn.dataset.adminTab;
+        renderAdminView();
+      };
+    });
 
     $("adminLogoutBtn").onclick = async () => {
       if (state.broadcast.active) await stopLiveBroadcast();
       await api("/api/admin/logout", { method: "POST" });
       state.admin = null;
+      state.adminPendingCount = 0;
+      state.adminUnreadCount = 0;
       updateAdminNavUI();
       toast("Admin signed out.");
       renderAdminView();
     };
+
     const goBtn = $("goLiveBtn");
     if (goBtn) goBtn.onclick = startLiveBroadcast;
     const stopBtn = $("stopLiveBtn");
@@ -2073,6 +2481,89 @@
         }
         muteBtn.textContent = bState.muted ? "🔇 Unmute Mic" : "🎙 Mute Mic";
         toast(bState.muted ? "Microphone muted" : "Microphone unmuted");
+      };
+    }
+
+    const refUpBtn = $("refreshAdminUploadsBtn");
+    if (refUpBtn) {
+      refUpBtn.onclick = async () => {
+        await Promise.all([loadAdminUploads(), loadAdminNotifications()]);
+        updateAdminNavUI();
+        renderAdminView();
+      };
+    }
+    viewRoot.querySelectorAll("[data-approve-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.approveId;
+        btn.disabled = true;
+        try {
+          const res = await api(`/api/admin/uploads/${id}/review`, {
+            method: "POST",
+            body: JSON.stringify({ action: "approve" }),
+          });
+          await Promise.all([loadAdminUploads(), loadAdminNotifications(), loadLibrary(), loadConfig()]);
+          updateAdminNavUI();
+          toast(
+            res.unlockedNextBatch
+              ? "Approved & published! User's next 5 upload slots are now unlocked."
+              : "Approved & published to library!",
+            "ok"
+          );
+          renderAdminView();
+        } catch (err) {
+          btn.disabled = false;
+          toast(err.message, "err");
+        }
+      };
+    });
+    viewRoot.querySelectorAll("[data-reject-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.rejectId;
+        const note = prompt("Optional reason for rejecting this upload:") || "";
+        try {
+          await api(`/api/admin/uploads/${id}/review`, {
+            method: "POST",
+            body: JSON.stringify({ action: "reject", note }),
+          });
+          await Promise.all([loadAdminUploads(), loadAdminNotifications()]);
+          updateAdminNavUI();
+          toast("Upload rejected and staged file removed.");
+          renderAdminView();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      };
+    });
+    viewRoot.querySelectorAll("[data-unlock-uid]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api(`/api/admin/uploads/unlock/${btn.dataset.unlockUid}`, { method: "POST" });
+          await loadAdminUploads();
+          toast("Unlocked next 5 uploads for this user!", "ok");
+          renderAdminView();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      };
+    });
+    const chkSt = $("checkStorageNowBtn");
+    if (chkSt) {
+      chkSt.onclick = async () => {
+        await api("/api/admin/storage/check", { method: "POST" });
+        await loadAdminNotifications();
+        updateAdminNavUI();
+        renderAdminView();
+        toast("Storage status refreshed.", "ok");
+      };
+    }
+    const markRead = $("markAlertsReadBtn");
+    if (markRead) {
+      markRead.onclick = async () => {
+        await api("/api/admin/notifications/read", { method: "POST" });
+        await loadAdminNotifications();
+        updateAdminNavUI();
+        renderAdminView();
+        toast("All alerts marked read.");
       };
     }
   }

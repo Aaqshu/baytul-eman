@@ -18,6 +18,8 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
+import smtplib
 import sqlite3
 import ssl
 import sys
@@ -26,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.message import EmailMessage
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -112,12 +115,26 @@ if not SQLITE_PATH.is_absolute():
 DRIVE_FOLDER_ID = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", SEEDED_ROOT_ID).strip()
 DRIVE_API_KEY = os.environ.get("GOOGLE_DRIVE_API_KEY", "").strip()
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_DRIVE_REFRESH_TOKEN = os.environ.get("GOOGLE_DRIVE_REFRESH_TOKEN", "").strip()
 STREAM_MODE = os.environ.get("STREAM_MODE", "proxy").strip().lower()
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false").strip().lower() == "true"
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "aaquibdata@gmail.com").split(",") if e.strip()}
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "").strip()
 ADMIN_PASSWORD_HASH = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
 ADMIN_PASSWORD_RAW = os.environ.get("ADMIN_PASSWORD", "")
+
+# Optional SMTP low-storage email notifications
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587") or "587")
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", "").strip()
+ADMIN_ALERT_EMAIL = os.environ.get("ADMIN_ALERT_EMAIL", "aaquibdata@gmail.com").strip()
+
+UPLOADS_DIR = BASE_DIR / "data" / "uploads"
+UPLOAD_BATCH_LIMIT = 5
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB per file
+LOW_SPACE_THRESHOLD_BYTES = 1024 * 1024 * 1024  # 1 GB
 
 if not ADMIN_PASSWORD_HASH and ADMIN_PASSWORD_RAW:
     _salt = secrets.token_hex(16)
@@ -422,6 +439,44 @@ def init_db() -> None:
                 expires_at TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS uploads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                speaker TEXT NOT NULL DEFAULT '',
+                folder_id TEXT NOT NULL,
+                collection TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                stored_filename TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                storage_mode TEXT NOT NULL DEFAULT 'staging',
+                cloud_file_id TEXT NOT NULL DEFAULT '',
+                admin_note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                reviewed_at TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS upload_quota (
+                user_id INTEGER PRIMARY KEY,
+                last_verified_at TEXT NOT NULL,
+                verified_batches INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -651,17 +706,234 @@ def collection_display_name(folder_path: str) -> str:
     return leaf
 
 
+def has_drive_upload_auth() -> bool:
+    return bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and GOOGLE_DRIVE_REFRESH_TOKEN)
+
+
+def get_drive_access_token() -> str:
+    if not has_drive_upload_auth():
+        raise RuntimeError("Drive upload OAuth credentials are not configured.")
+    body = urllib.parse.urlencode(
+        {
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "refresh_token": GOOGLE_DRIVE_REFRESH_TOKEN,
+            "grant_type": "refresh_token",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://oauth2.googleapis.com/token",
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    ctx = ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data["access_token"]
+
+
+def upload_file_to_google_drive(local_path: Path, filename: str, mime_type: str, folder_id: str) -> dict:
+    token = get_drive_access_token()
+    boundary = f"baytul_{secrets.token_hex(12)}"
+    meta = json.dumps({"name": filename, "parents": [folder_id or DRIVE_FOLDER_ID]}).encode("utf-8")
+    file_bytes = local_path.read_bytes()
+    body = (
+        f"--{boundary}\r\n"
+        f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+    ).encode("utf-8") + meta + (
+        f"\r\n--{boundary}\r\n"
+        f"Content-Type: {mime_type or 'audio/mpeg'}\r\n\r\n"
+    ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,webViewLink"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": f"multipart/related; boundary={boundary}",
+            "Content-Length": str(len(body)),
+        },
+        method="POST",
+    )
+    ctx = ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=180, context=ctx) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def send_admin_email_alert(subject: str, body_text: str) -> bool:
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASS and ADMIN_ALERT_EMAIL):
+        return False
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = SMTP_USER
+        msg["To"] = ADMIN_ALERT_EMAIL
+        msg.set_content(body_text)
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
+            server.starttls(context=ctx)
+            server.login(SMTP_USER, SMTP_PASS)
+            server.send_message(msg)
+        return True
+    except Exception:
+        return False
+
+
+def add_admin_notification(conn: sqlite3.Connection, ntype: str, title: str, message: str, dedupe_hours: int = 0) -> bool:
+    now = utc_now()
+    if dedupe_hours > 0:
+        cutoff = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=dedupe_hours)
+        ).isoformat(timespec="seconds").replace("+00:00", "Z")
+        exists = conn.execute(
+            "SELECT 1 FROM admin_notifications WHERE type = ? AND is_read = 0 AND created_at >= ?",
+            (ntype, cutoff),
+        ).fetchone()
+        if exists:
+            return False
+    conn.execute(
+        "INSERT INTO admin_notifications (type, title, message, is_read, created_at) VALUES (?, ?, ?, 0, ?)",
+        (ntype, title, message, now),
+    )
+    return True
+
+
+def check_storage_status(create_alert: bool = True) -> dict:
+    source = "local"
+    limit_bytes = 0
+    usage_bytes = 0
+    free_bytes = 0
+
+    if has_drive_upload_auth():
+        try:
+            token = get_drive_access_token()
+            req = urllib.request.Request(
+                f"{DRIVE_API_BASE}/about?fields=storageQuota",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            ctx = ssl.create_default_context()
+            with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+                quota = json.loads(resp.read().decode("utf-8")).get("storageQuota", {})
+                limit_bytes = int(quota.get("limit") or 0)
+                usage_bytes = int(quota.get("usage") or 0)
+                if limit_bytes > 0:
+                    free_bytes = max(0, limit_bytes - usage_bytes)
+                    source = "drive"
+        except Exception:
+            source = "local"
+
+    if source == "local":
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        du = shutil.disk_usage(str(UPLOADS_DIR))
+        limit_bytes = int(du.total)
+        usage_bytes = int(du.used)
+        free_bytes = int(du.free)
+
+    is_low = free_bytes < LOW_SPACE_THRESHOLD_BYTES
+    free_gb = round(free_bytes / (1024 ** 3), 2)
+    used_gb = round(usage_bytes / (1024 ** 3), 2)
+    limit_gb = round(limit_bytes / (1024 ** 3), 2)
+
+    if is_low and create_alert:
+        label = "Google Drive" if source == "drive" else "Server Disk"
+        title = f"Low Storage Alert ({free_gb:.2f} GB remaining)"
+        msg = f"{label} free space has dropped below 1 GB ({free_gb:.2f} GB left of {limit_gb:.2f} GB). Please free space before approving more uploads."
+        conn = get_db()
+        try:
+            inserted = add_admin_notification(conn, "low_space", title, msg, dedupe_hours=6)
+            conn.commit()
+        finally:
+            conn.close()
+        if inserted:
+            send_admin_email_alert(f"[Baytul-Eman] {title}", msg)
+
+    return {
+        "source": source,
+        "driveUploadReady": has_drive_upload_auth(),
+        "smtpConfigured": bool(SMTP_HOST and SMTP_USER and SMTP_PASS),
+        "limitBytes": limit_bytes,
+        "usageBytes": usage_bytes,
+        "freeBytes": free_bytes,
+        "limitGb": limit_gb,
+        "usedGb": used_gb,
+        "freeGb": free_gb,
+        "thresholdBytes": LOW_SPACE_THRESHOLD_BYTES,
+        "isLow": is_low,
+    }
+
+
+def get_user_upload_quota(conn: sqlite3.Connection, user_id: int) -> dict:
+    qrow = conn.execute(
+        "SELECT last_verified_at, verified_batches FROM upload_quota WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    last_verified_at = qrow["last_verified_at"] if qrow else ""
+    verified_batches = qrow["verified_batches"] if qrow else 0
+
+    if last_verified_at:
+        used_in_batch = conn.execute(
+            "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status IN ('pending', 'approved') AND created_at > ?",
+            (user_id, last_verified_at),
+        ).fetchone()[0]
+    else:
+        used_in_batch = conn.execute(
+            "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status IN ('pending', 'approved')",
+            (user_id,),
+        ).fetchone()[0]
+
+    pending_count = conn.execute(
+        "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status = 'pending'", (user_id,)
+    ).fetchone()[0]
+    approved_count = conn.execute(
+        "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status = 'approved'", (user_id,)
+    ).fetchone()[0]
+
+    cutoff_24h = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
+    ).isoformat(timespec="seconds").replace("+00:00", "Z")
+    used_24h = conn.execute(
+        "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status IN ('pending', 'approved') AND created_at >= ?",
+        (user_id, cutoff_24h),
+    ).fetchone()[0]
+
+    remaining = max(0, UPLOAD_BATCH_LIMIT - used_in_batch)
+    can_upload = remaining > 0
+    reason = ""
+    if not can_upload:
+        reason = "You have reached your 5-file upload limit. Once an admin verifies your uploads, 5 more slots will be unlocked."
+
+    return {
+        "limit": UPLOAD_BATCH_LIMIT,
+        "used": used_in_batch,
+        "used24h": used_24h,
+        "remaining": remaining,
+        "pendingCount": pending_count,
+        "approvedCount": approved_count,
+        "verifiedBatches": verified_batches,
+        "lastVerifiedAt": last_verified_at,
+        "canUpload": can_upload,
+        "reason": reason,
+    }
+
+
 def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> dict:
     tid = row["id"]
     ext = row["ext"]
     is_playable = bool(row["is_playable"])
     stream_url = ""
-    if is_playable and DRIVE_API_KEY:
-        if STREAM_MODE == "direct":
-            stream_url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(tid)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
-        else:
-            stream_url = f"/api/stream/{urllib.parse.quote(tid)}"
-    download_url = f"/api/download/{urllib.parse.quote(tid)}"
+    if tid.startswith("local_upload:"):
+        uid = tid.split(":", 1)[1]
+        if is_playable:
+            stream_url = f"/api/uploads/stream/{urllib.parse.quote(uid)}"
+        download_url = f"/api/uploads/stream/{urllib.parse.quote(uid)}?download=1"
+    else:
+        if is_playable and DRIVE_API_KEY:
+            if STREAM_MODE == "direct":
+                stream_url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(tid)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
+            else:
+                stream_url = f"/api/stream/{urllib.parse.quote(tid)}"
+        download_url = f"/api/download/{urllib.parse.quote(tid)}"
     item = {
         "id": tid,
         "name": row["name"],
@@ -827,6 +1099,17 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         elif path == "/api/admin/me":
             admin = self.get_current_admin()
             self.send_json(200, {"isAdmin": bool(admin), "username": admin["username"] if admin else ""})
+        elif path == "/api/admin/uploads":
+            self.handle_admin_list_uploads()
+        elif re.match(r"^/api/admin/uploads/preview/(\d+)$", path):
+            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=True, as_download=False)
+        elif path == "/api/admin/notifications":
+            self.handle_admin_get_notifications()
+        elif path == "/api/uploads/me":
+            self.handle_user_list_uploads()
+        elif re.match(r"^/api/uploads/stream/(\d+)$", path):
+            dl = qs.get("download", ["0"])[0] == "1"
+            self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=False, as_download=dl)
         elif path == "/api/live/status":
             self.send_json(200, LIVE_HUB.status())
         elif path == "/api/live/stream":
@@ -871,6 +1154,16 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                 self.handle_live_chunk()
             elif path == "/api/admin/live/stop":
                 self.handle_live_stop()
+            elif path == "/api/uploads":
+                self.handle_user_upload()
+            elif re.match(r"^/api/admin/uploads/(\d+)/review$", path):
+                self.handle_admin_review_upload(int(path.split("/")[4]))
+            elif re.match(r"^/api/admin/uploads/unlock/(\d+)$", path):
+                self.handle_admin_unlock_user(int(path.split("/")[5]))
+            elif path == "/api/admin/notifications/read":
+                self.handle_admin_mark_notifications_read()
+            elif path == "/api/admin/storage/check":
+                self.handle_admin_check_storage()
             elif path == "/api/playlists":
                 self.handle_create_playlist()
             elif re.match(r"^/api/playlists/(\d+)/tracks$", path):
@@ -1242,6 +1535,449 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         if not self.require_admin():
             return
         self.send_json(200, LIVE_HUB.stop())
+
+    # ------------------------------------------------------------------ Uploads & Verification
+    def handle_user_list_uploads(self) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        conn = get_db()
+        try:
+            quota = get_user_upload_quota(conn, user["id"])
+            rows = conn.execute(
+                """
+                SELECT id, title, speaker, collection, original_filename, ext, size_bytes,
+                       status, admin_note, created_at, reviewed_at
+                FROM uploads
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (user["id"],),
+            ).fetchall()
+            uploads = [
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "speaker": r["speaker"],
+                    "collection": r["collection"],
+                    "filename": r["original_filename"],
+                    "ext": r["ext"],
+                    "sizeBytes": r["size_bytes"],
+                    "status": r["status"],
+                    "adminNote": r["admin_note"] or "",
+                    "createdAt": r["created_at"],
+                    "reviewedAt": r["reviewed_at"] or "",
+                }
+                for r in rows
+            ]
+            self.send_json(200, {"quota": quota, "uploads": uploads, "maxFileBytes": MAX_UPLOAD_BYTES})
+        finally:
+            conn.close()
+
+    def handle_user_upload(self) -> None:
+        user = self.require_user()
+        if not user:
+            return
+
+        # Check storage first (also creates low-space alert < 1 GB for admin!)
+        storage = check_storage_status(create_alert=True)
+
+        conn = get_db()
+        try:
+            quota = get_user_upload_quota(conn, user["id"])
+            if not quota["canUpload"]:
+                self.send_json(429, {"error": quota["reason"], "quota": quota})
+                return
+
+            raw_name = urllib.parse.unquote(self.headers.get("X-Upload-Filename") or "").strip()
+            title = urllib.parse.unquote(self.headers.get("X-Upload-Title") or "").strip()[:120]
+            speaker = urllib.parse.unquote(self.headers.get("X-Upload-Speaker") or "").strip()[:100]
+            folder_id = urllib.parse.unquote(self.headers.get("X-Upload-Folder-Id") or DRIVE_FOLDER_ID).strip()
+            notes = urllib.parse.unquote(self.headers.get("X-Upload-Notes") or "").strip()[:400]
+            mime_type = (self.headers.get("Content-Type") or "audio/mpeg").split(";")[0].strip().lower()
+
+            if not raw_name:
+                raise ValueError("Audio filename is required.")
+            ext = raw_name.rsplit(".", 1)[-1].lower() if "." in raw_name else ""
+            if ext not in AUDIO_EXTENSIONS:
+                raise ValueError(f"Unsupported audio format '.{ext}'. Allowed: MP3, M4A, WAV, OGG, AAC, FLAC, WMA.")
+            if not title:
+                title = clean_title(raw_name)
+
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                raise ValueError("Uploaded file is empty.")
+            if length > MAX_UPLOAD_BYTES:
+                raise ValueError("File exceeds maximum allowed size (100 MB).")
+
+            # Lookup collection display name
+            frow = conn.execute("SELECT name, path FROM folders WHERE id = ?", (folder_id,)).fetchone()
+            if frow:
+                collection = "Baytul-Eman" if frow["name"].lower() == "byans" else frow["name"]
+            else:
+                folder_id = DRIVE_FOLDER_ID
+                collection = "Baytul-Eman"
+
+            UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            safe_base = re.sub(r"[^\w.\- ()]+", "_", Path(raw_name).name).strip() or f"audio.{ext}"
+            stored_filename = f"{int(time.time())}_{secrets.token_hex(4)}_{safe_base}"
+            dest_path = UPLOADS_DIR / stored_filename
+
+            # Stream body to disk in chunks to keep RAM tiny
+            remaining = length
+            with dest_path.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+
+            actual_size = dest_path.stat().st_size
+            if actual_size <= 0:
+                dest_path.unlink(missing_ok=True)
+                raise ValueError("Upload stream interrupted.")
+
+            now = utc_now()
+            cur = conn.execute(
+                """
+                INSERT INTO uploads
+                    (user_id, title, speaker, folder_id, collection, original_filename, stored_filename,
+                     mime_type, ext, size_bytes, notes, status, storage_mode, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'staging', ?)
+                """,
+                (user["id"], title, speaker, folder_id, collection, safe_base, stored_filename, mime_type, ext, actual_size, notes, now),
+            )
+            upload_id = cur.lastrowid
+
+            # Notify admin of new submission
+            size_mb = actual_size / (1024 * 1024)
+            add_admin_notification(
+                conn,
+                "new_upload",
+                f"New upload pending verification: {title}",
+                f"{user['name']} ({user['email']}) uploaded '{safe_base}' ({size_mb:.1f} MB) in {collection}. Review it in Uploads Queue.",
+            )
+            conn.commit()
+            new_quota = get_user_upload_quota(conn, user["id"])
+        finally:
+            conn.close()
+
+        # Re-check storage after write (alerts admin if free space dipped below 1 GB)
+        post_storage = check_storage_status(create_alert=True)
+        self.send_json(
+            201,
+            {
+                "ok": True,
+                "upload": {
+                    "id": upload_id,
+                    "title": title,
+                    "filename": safe_base,
+                    "ext": ext,
+                    "sizeBytes": actual_size,
+                    "status": "pending",
+                    "collection": collection,
+                    "createdAt": now,
+                },
+                "quota": new_quota,
+                "lowSpaceWarning": post_storage["isLow"],
+            },
+        )
+
+    def handle_serve_local_upload(self, upload_id: int, admin_only: bool, as_download: bool) -> None:
+        if admin_only and not self.require_admin():
+            return
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            self.send_json(404, {"error": "Upload not found."})
+            return
+        if not admin_only and row["status"] != "approved":
+            self.send_json(403, {"error": "This audio is awaiting verification."})
+            return
+        if not row["stored_filename"]:
+            self.send_json(404, {"error": "Audio file is not stored locally."})
+            return
+        file_path = (UPLOADS_DIR / row["stored_filename"]).resolve()
+        if not str(file_path).startswith(str(UPLOADS_DIR.resolve())) or not file_path.exists():
+            self.send_json(404, {"error": "Staged file not found."})
+            return
+
+        file_size = file_path.stat().st_size
+        start = 0
+        end = file_size - 1
+        status = 200
+        range_hdr = self.headers.get("Range")
+        if range_hdr and not as_download:
+            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                if m.group(2):
+                    end = min(file_size - 1, int(m.group(2)))
+                if start <= end < file_size:
+                    status = 206
+
+        length = end - start + 1
+        self.send_response(status)
+        ct = row["mime_type"] or mimetypes.guess_type(row["original_filename"])[0] or "audio/mpeg"
+        self.send_header("Content-Type", "application/octet-stream" if as_download else ct)
+        if as_download:
+            safe_name = re.sub(r'[^\w.\- ()]+', "_", row["original_filename"]).strip()
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+        try:
+            with file_path.open("rb") as fh:
+                fh.seek(start)
+                left = length
+                while left > 0:
+                    chunk = fh.read(min(65536, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def handle_admin_list_uploads(self) -> None:
+        if not self.require_admin():
+            return
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                """
+                SELECT up.*, u.name AS user_name, u.email AS user_email
+                FROM uploads up
+                JOIN users u ON u.id = up.user_id
+                ORDER BY CASE WHEN up.status = 'pending' THEN 0 ELSE 1 END, up.created_at DESC
+                """
+            ).fetchall()
+            user_ids = sorted({r["user_id"] for r in rows})
+            quotas = {}
+            for uid in user_ids:
+                quotas[uid] = get_user_upload_quota(conn, uid)
+            out = [
+                {
+                    "id": r["id"],
+                    "userId": r["user_id"],
+                    "userName": r["user_name"],
+                    "userEmail": r["user_email"],
+                    "title": r["title"],
+                    "speaker": r["speaker"],
+                    "collection": r["collection"],
+                    "filename": r["original_filename"],
+                    "ext": r["ext"],
+                    "sizeBytes": r["size_bytes"],
+                    "notes": r["notes"],
+                    "status": r["status"],
+                    "storageMode": r["storage_mode"],
+                    "cloudFileId": r["cloud_file_id"],
+                    "adminNote": r["admin_note"],
+                    "createdAt": r["created_at"],
+                    "reviewedAt": r["reviewed_at"] or "",
+                    "userQuota": quotas.get(r["user_id"], {}),
+                }
+                for r in rows
+            ]
+            pending_count = sum(1 for x in out if x["status"] == "pending")
+            self.send_json(200, {"uploads": out, "pendingCount": pending_count, "driveUploadReady": has_drive_upload_auth()})
+        finally:
+            conn.close()
+
+    def handle_admin_review_upload(self, upload_id: int) -> None:
+        if not self.require_admin():
+            return
+        body = self.read_json_body()
+        action = (body.get("action") or "").strip().lower()
+        note = (body.get("note") or "").strip()[:300]
+        if action not in {"approve", "reject"}:
+            raise ValueError("Action must be 'approve' or 'reject'.")
+
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
+            if not row:
+                self.send_json(404, {"error": "Upload not found."})
+                return
+
+            now = utc_now()
+            if action == "reject":
+                # Delete staged file to free space
+                if row["stored_filename"]:
+                    (UPLOADS_DIR / row["stored_filename"]).unlink(missing_ok=True)
+                conn.execute(
+                    "UPDATE uploads SET status = 'rejected', stored_filename = '', admin_note = ?, reviewed_at = ? WHERE id = ?",
+                    (note or "Did not pass verification.", now, upload_id),
+                )
+                conn.commit()
+                self.send_json(200, {"ok": True, "status": "rejected"})
+                return
+
+            # APPROVE: Upload to Google Drive if OAuth refresh token is configured, else publish from local staging
+            storage_mode = "staging"
+            cloud_file_id = ""
+            track_id = f"local_upload:{upload_id}"
+            staged_path = UPLOADS_DIR / row["stored_filename"] if row["stored_filename"] else None
+            is_playable = 1 if row["ext"] in PLAYABLE_EXTENSIONS else 0
+            folder_path = row["collection"]
+
+            if staged_path and staged_path.exists() and has_drive_upload_auth():
+                drive_meta = upload_file_to_google_drive(
+                    staged_path, row["original_filename"], row["mime_type"], row["folder_id"]
+                )
+                cloud_file_id = drive_meta.get("id", "")
+                if cloud_file_id:
+                    storage_mode = "cloud"
+                    track_id = cloud_file_id
+                    # Remove local staged copy once safely in Drive
+                    staged_path.unlink(missing_ok=True)
+
+            conn.execute(
+                """
+                UPDATE uploads
+                SET status = 'approved', storage_mode = ?, cloud_file_id = ?, admin_note = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (storage_mode, cloud_file_id, note or "Approved & published.", now, upload_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO tracks
+                    (id, name, title, folder_id, folder_path, mime_type, ext, size_bytes, modified_time, is_playable, web_view_link, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title, folder_id=excluded.folder_id, folder_path=excluded.folder_path,
+                    size_bytes=excluded.size_bytes, updated_at=excluded.updated_at
+                """,
+                (
+                    track_id,
+                    row["original_filename"],
+                    row["title"],
+                    row["folder_id"],
+                    folder_path,
+                    row["mime_type"],
+                    row["ext"],
+                    row["size_bytes"],
+                    now,
+                    is_playable,
+                    now,
+                ),
+            )
+
+            # Check if this user has no more pending uploads -> auto-unlock their next 5 batch!
+            remaining_pending = conn.execute(
+                "SELECT COUNT(*) FROM uploads WHERE user_id = ? AND status = 'pending'", (row["user_id"],)
+            ).fetchone()[0]
+            unlocked = False
+            if remaining_pending == 0:
+                conn.execute(
+                    """
+                    INSERT INTO upload_quota (user_id, last_verified_at, verified_batches)
+                    VALUES (?, ?, 1)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        last_verified_at=excluded.last_verified_at,
+                        verified_batches=upload_quota.verified_batches + 1
+                    """,
+                    (row["user_id"], now),
+                )
+                unlocked = True
+
+            conn.commit()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "status": "approved",
+                    "storageMode": storage_mode,
+                    "unlockedNextBatch": unlocked,
+                },
+            )
+        finally:
+            conn.close()
+
+    def handle_admin_unlock_user(self, user_id: int) -> None:
+        if not self.require_admin():
+            return
+        now = utc_now()
+        conn = get_db()
+        try:
+            u = conn.execute("SELECT id, name FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not u:
+                self.send_json(404, {"error": "User not found."})
+                return
+            conn.execute(
+                """
+                INSERT INTO upload_quota (user_id, last_verified_at, verified_batches)
+                VALUES (?, ?, 1)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    last_verified_at=excluded.last_verified_at,
+                    verified_batches=upload_quota.verified_batches + 1
+                """,
+                (user_id, now),
+            )
+            conn.commit()
+            quota = get_user_upload_quota(conn, user_id)
+            self.send_json(200, {"ok": True, "quota": quota})
+        finally:
+            conn.close()
+
+    def handle_admin_get_notifications(self) -> None:
+        if not self.require_admin():
+            return
+        storage = check_storage_status(create_alert=True)
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT id, type, title, message, is_read, created_at FROM admin_notifications ORDER BY created_at DESC, id DESC LIMIT 40"
+            ).fetchall()
+            pending_uploads = conn.execute("SELECT COUNT(*) FROM uploads WHERE status = 'pending'").fetchone()[0]
+            notifications = [
+                {
+                    "id": r["id"],
+                    "type": r["type"],
+                    "title": r["title"],
+                    "message": r["message"],
+                    "isRead": bool(r["is_read"]),
+                    "createdAt": r["created_at"],
+                }
+                for r in rows
+            ]
+            unread = sum(1 for n in notifications if not n["isRead"])
+            self.send_json(
+                200,
+                {
+                    "notifications": notifications,
+                    "unreadCount": unread,
+                    "pendingUploads": pending_uploads,
+                    "storage": storage,
+                },
+            )
+        finally:
+            conn.close()
+
+    def handle_admin_mark_notifications_read(self) -> None:
+        if not self.require_admin():
+            return
+        conn = get_db()
+        try:
+            conn.execute("UPDATE admin_notifications SET is_read = 1")
+            conn.commit()
+            self.send_json(200, {"ok": True})
+        finally:
+            conn.close()
+
+    def handle_admin_check_storage(self) -> None:
+        if not self.require_admin():
+            return
+        storage = check_storage_status(create_alert=True)
+        self.send_json(200, {"storage": storage})
 
     def handle_get_playlists(self) -> None:
         user = self.require_user()
