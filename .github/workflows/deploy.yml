@@ -1,0 +1,121 @@
+name: CI/CD — Test & Deploy to Contabo
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-contabo
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Syntax & Safety Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate Python syntax
+        run: python3 -m py_compile server.py
+
+      - name: Validate frontend JS syntax
+        run: node --check public/app.js
+
+      - name: Validate deploy scripts syntax
+        run: |
+          bash -n deploy_contabo.sh
+          bash -n setup_cicd_key.sh
+
+      - name: Ensure no .env or SQLite DB is tracked
+        run: |
+          if git ls-files --error-unmatch .env data/baytuleman.db >/dev/null 2>&1; then
+            echo "ERROR: .env or SQLite DB is tracked in git!"
+            exit 1
+          fi
+          echo "Clean: no secrets or runtime DB tracked."
+
+  deploy:
+    name: Deploy to Contabo VPS
+    needs: check
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check deployment secrets
+        id: check_secrets
+        env:
+          CONTABO_SSH_KEY: ${{ secrets.CONTABO_SSH_KEY }}
+          CONTABO_HOST: ${{ secrets.CONTABO_HOST }}
+        run: |
+          if [[ -z "$CONTABO_SSH_KEY" || -z "$CONTABO_HOST" ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "NOTICE: CONTABO_SSH_KEY / CONTABO_HOST not set yet. Run ./setup_cicd_key.sh locally to enable automatic deploys."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure SSH deploy key
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          CONTABO_SSH_KEY: ${{ secrets.CONTABO_SSH_KEY }}
+          CONTABO_HOST: ${{ secrets.CONTABO_HOST }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$CONTABO_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$CONTABO_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload app code & restart service (preserves .env and DB)
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          CONTABO_HOST: ${{ secrets.CONTABO_HOST }}
+          CONTABO_USER: ${{ secrets.CONTABO_USER || 'root' }}
+          CONTABO_DIR: /opt/baytul-eman
+          SERVICE_NAME: baytul-eman
+        run: |
+          set -euo pipefail
+          SSH_CMD="ssh -i ~/.ssh/deploy_key -o BatchMode=yes ${CONTABO_USER}@${CONTABO_HOST}"
+
+          # Verify app directory exists (run ./deploy_contabo.sh once for initial setup)
+          $SSH_CMD "test -d '${CONTABO_DIR}' && test -f '${CONTABO_DIR}/.env'"
+
+          # Stream ONLY application code (never touches .env, data/, or uploads/)
+          tar -czf - \
+            server.py public render.yaml README.md .env.example \
+            | $SSH_CMD "tar -xzf - -C '${CONTABO_DIR}'"
+
+          # Restart systemd service & verify /api/health
+          $SSH_CMD bash -s -- "$CONTABO_DIR" "$SERVICE_NAME" <<'REMOTE'
+          set -euo pipefail
+          CONTABO_DIR="$1"
+          SERVICE_NAME="$2"
+          APP_PORT="$(awk -F= '/^PORT=/{print $2}' "${CONTABO_DIR}/.env" | tr -d '\r' | tail -n1)"
+          APP_PORT="${APP_PORT:-8000}"
+          systemctl restart "$SERVICE_NAME"
+          for i in $(seq 1 10); do
+            if curl -sf "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null; then
+              echo "SUCCESS: ${SERVICE_NAME} is healthy on 127.0.0.1:${APP_PORT}"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: Health check failed!"
+          journalctl -u "$SERVICE_NAME" -n 30 --no-pager
+          exit 1
+          REMOTE
+
+      - name: Remove temporary SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
