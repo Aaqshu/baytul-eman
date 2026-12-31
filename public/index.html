@@ -49,6 +49,10 @@
           <span class="nav-icon">◈</span><span>Collections</span>
           <span class="nav-badge" id="navFolderCount">0</span>
         </button>
+        <button class="nav-item" data-view="live" id="navLiveBtn">
+          <span class="live-dot-nav" id="navLiveDot"></span><span>Live Now</span>
+          <span class="live-pill-nav" id="navLiveBadge" hidden>LIVE</span>
+        </button>
       </nav>
 
       <nav class="nav-group" aria-label="Personal">
@@ -71,6 +75,11 @@
       </nav>
 
       <div class="sidebar-footer">
+        <button class="nav-item admin-nav-btn" data-view="admin" id="navAdminBtn">
+          <span class="nav-icon">🎙</span>
+          <span id="navAdminLabel">Admin Login</span>
+          <span class="nav-tag ok" id="navAdminTag" hidden>ON</span>
+        </button>
         <button class="btn-create-pl-side" id="btnNewPlaylistSide">
           <span>＋</span> New Playlist
         </button>

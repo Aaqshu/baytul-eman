@@ -28,6 +28,26 @@
     lastSavedProgress: 0,
     gsiReady: false,
     pendingAction: null,
+    admin: null,
+    liveStatus: { isLive: false, listeners: 0 },
+    isListeningLive: false,
+    broadcast: {
+      active: false,
+      streamId: "",
+      mediaStream: null,
+      recorder: null,
+      audioCtx: null,
+      analyser: null,
+      seq: 0,
+      chunksSent: 0,
+      bytesSent: 0,
+      muted: false,
+      startedMs: 0,
+      timerId: null,
+      rafId: null,
+      mimeType: "",
+      uploadChain: Promise.resolve(),
+    },
   };
 
   // DOM helpers
@@ -128,6 +148,262 @@
   // ------------------------------------------------------------------ Data Loaders
   async function loadConfig() {
     state.config = await api("/api/config");
+  }
+
+  async function loadAdminMe() {
+    try {
+      const data = await api("/api/admin/me");
+      state.admin = data.isAdmin ? { username: data.username } : null;
+    } catch (_) {
+      state.admin = null;
+    }
+    updateAdminNavUI();
+  }
+
+  function updateAdminNavUI() {
+    const lbl = $("navAdminLabel");
+    const tag = $("navAdminTag");
+    if (!lbl || !tag) return;
+    if (state.admin) {
+      lbl.textContent = "Live Studio";
+      tag.textContent = state.broadcast.active ? "LIVE" : "ON";
+      tag.hidden = false;
+    } else {
+      lbl.textContent = "Admin Login";
+      tag.hidden = true;
+    }
+  }
+
+  async function loadLiveStatus() {
+    try {
+      const prev = state.liveStatus?.isLive;
+      const st = await api("/api/live/status");
+      state.liveStatus = st;
+      updateLiveNavUI();
+      if (state.view === "live") renderLiveView();
+      if (state.view === "admin" && state.broadcast.active) updateStudioLiveCounters(st);
+      if (prev !== st.isLive && state.view === "discover") renderDiscover();
+      if (!st.isLive && state.isListeningLive) {
+        state.isListeningLive = false;
+        toast("The live broadcast has ended.", "info");
+        audio.pause();
+        audio.removeAttribute("src");
+        updatePlayerUI();
+      }
+    } catch (_) {}
+  }
+
+  function updateLiveNavUI() {
+    const isLive = !!state.liveStatus?.isLive;
+    const dot = $("navLiveDot");
+    const badge = $("navLiveBadge");
+    if (dot) dot.classList.toggle("on", isLive);
+    if (badge) badge.hidden = !isLive;
+  }
+
+  function listenLive() {
+    const st = state.liveStatus;
+    if (!st || !st.isLive) {
+      toast("No live broadcast right now.", "info");
+      return;
+    }
+    state.isListeningLive = true;
+    state.currentTrack = null;
+    audio.src = `/api/live/stream?t=${Date.now()}`;
+    audio.play().catch(() => {
+      toast("Tap Play to join the live stream.", "info");
+    });
+    $("playerTitle").textContent = `● LIVE — ${st.title || "Live Bayan"}`;
+    $("playerSub").textContent = `${st.speaker || "Baytul-Eman"} · Live Audio`;
+    $("npTitle").textContent = st.title || "Live Bayan";
+    $("npFolder").textContent = `● LIVE · ${st.speaker || "Baytul-Eman"}`;
+    $("npMeta").textContent = `${st.listeners || 0} listening live`;
+    $("npDownloadLink").hidden = true;
+    highlightPlayingRows();
+    toast("Joined live broadcast!", "ok");
+  }
+
+  function updateStudioLiveCounters(st) {
+    const lEl = $("studioListeners");
+    const cEl = $("studioChunks");
+    const bEl = $("studioBytes");
+    if (lEl) lEl.textContent = String(st.listeners ?? 0);
+    if (cEl) cEl.textContent = String(state.broadcast.chunksSent);
+    if (bEl) bEl.textContent = formatBytes(state.broadcast.bytesSent);
+  }
+
+  function pickRecorderMime() {
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+    ];
+    if (typeof MediaRecorder === "undefined") return "";
+    for (const m of candidates) {
+      if (MediaRecorder.isTypeSupported(m)) return m;
+    }
+    return "";
+  }
+
+  async function startLiveBroadcast() {
+    const title = ($("studioTitleInput")?.value || "Live Bayan").trim();
+    const speaker = ($("studioSpeakerInput")?.value || "Baytul-Eman").trim();
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      toast("Live microphone streaming requires a modern browser (Chrome, Edge, Safari, Firefox).", "err");
+      return;
+    }
+    let mediaStream;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (err) {
+      toast("Microphone permission denied or unavailable. Please allow mic access.", "err");
+      return;
+    }
+
+    const mimeType = pickRecorderMime();
+    try {
+      const started = await api("/api/admin/live/start", {
+        method: "POST",
+        body: JSON.stringify({ title, speaker, mimeType: mimeType || "audio/webm" }),
+      });
+
+      const b = state.broadcast;
+      b.active = true;
+      b.streamId = started.streamId;
+      b.mediaStream = mediaStream;
+      b.seq = 0;
+      b.chunksSent = 0;
+      b.bytesSent = 0;
+      b.muted = false;
+      b.startedMs = Date.now();
+      b.mimeType = mimeType || "audio/webm";
+      b.uploadChain = Promise.resolve();
+
+      const recorder = mimeType
+        ? new MediaRecorder(mediaStream, { mimeType, audioBitsPerSecond: 64000 })
+        : new MediaRecorder(mediaStream);
+      b.recorder = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (!ev.data || ev.data.size === 0 || !b.active) return;
+        const seq = b.seq++;
+        const streamId = b.streamId;
+        const blob = ev.data;
+        b.uploadChain = b.uploadChain.then(async () => {
+          if (!b.active || b.streamId !== streamId) return;
+          try {
+            const resp = await fetch("/api/admin/live/chunk", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: {
+                "Content-Type": blob.type || b.mimeType,
+                "X-Stream-Id": streamId,
+                "X-Chunk-Seq": String(seq),
+              },
+              body: blob,
+            });
+            if (resp.ok) {
+              const info = await resp.json();
+              b.chunksSent = info.chunksReceived ?? b.chunksSent + 1;
+              b.bytesSent = info.bytesSent ?? b.bytesSent + blob.size;
+              updateStudioLiveCounters(info);
+            }
+          } catch (_) {}
+        });
+      };
+
+      recorder.start(1000);
+      startMicVisualizer(mediaStream);
+      b.timerId = setInterval(() => {
+        const tEl = $("studioElapsed");
+        if (tEl && b.active) tEl.textContent = formatTime((Date.now() - b.startedMs) / 1000);
+      }, 1000);
+
+      state.liveStatus = started;
+      updateLiveNavUI();
+      updateAdminNavUI();
+      renderAdminView();
+      toast("You are now LIVE! Listeners can tune in.", "ok");
+    } catch (err) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      toast(err.message || "Could not start live broadcast.", "err");
+    }
+  }
+
+  async function stopLiveBroadcast() {
+    const b = state.broadcast;
+    b.active = false;
+    clearInterval(b.timerId);
+    cancelAnimationFrame(b.rafId);
+    b.timerId = null;
+    b.rafId = null;
+    try {
+      if (b.recorder && b.recorder.state !== "inactive") b.recorder.stop();
+    } catch (_) {}
+    if (b.mediaStream) {
+      b.mediaStream.getTracks().forEach((t) => t.stop());
+    }
+    if (b.audioCtx) {
+      b.audioCtx.close().catch(() => {});
+    }
+    b.recorder = null;
+    b.mediaStream = null;
+    b.audioCtx = null;
+    b.analyser = null;
+    b.muted = false;
+    try {
+      state.liveStatus = await api("/api/admin/live/stop", { method: "POST" });
+    } catch (_) {}
+    updateLiveNavUI();
+    updateAdminNavUI();
+    if (state.view === "admin") renderAdminView();
+    toast("Live broadcast ended.");
+  }
+
+  function startMicVisualizer(stream) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      src.connect(analyser);
+      state.broadcast.audioCtx = ctx;
+      state.broadcast.analyser = analyser;
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const loop = () => {
+        const canvas = $("micCanvas");
+        if (canvas && state.broadcast.active) {
+          const g = canvas.getContext("2d");
+          const w = canvas.width;
+          const h = canvas.height;
+          g.clearRect(0, 0, w, h);
+          analyser.getByteFrequencyData(data);
+          const bars = 40;
+          const gap = 4;
+          const bw = (w - gap * (bars - 1)) / bars;
+          for (let i = 0; i < bars; i++) {
+            const v = state.broadcast.muted ? 0.04 : (data[i] || 0) / 255;
+            const bh = Math.max(4, v * (h - 14));
+            const x = i * (bw + gap);
+            const y = (h - bh) / 2;
+            const grad = g.createLinearGradient(0, y, 0, y + bh);
+            grad.addColorStop(0, "#ff9aa1");
+            grad.addColorStop(0.5, "#f43f5e");
+            grad.addColorStop(1, "#e4b65c");
+            g.fillStyle = grad;
+            g.fillRect(x, y, bw, bh);
+          }
+        }
+        if (state.broadcast.active) {
+          state.broadcast.rafId = requestAnimationFrame(loop);
+        }
+      };
+      loop();
+    } catch (_) {}
   }
 
   async function loadMe() {
@@ -520,6 +796,7 @@
       state.queueIndex = state.queue.findIndex((t) => t.id === track.id);
     }
 
+    state.isListeningLive = false;
     state.currentTrack = track;
     audio.src = track.streamUrl;
     audio.playbackRate = parseFloat($("speedSelect").value) || 1;
@@ -938,6 +1215,12 @@
       case "recent":
         renderRecent();
         break;
+      case "live":
+        renderLiveView();
+        break;
+      case "admin":
+        renderAdminView();
+        break;
       default:
         renderDiscover();
     }
@@ -996,12 +1279,28 @@
     });
   }
 
+  function renderLiveBanner() {
+    const st = state.liveStatus;
+    if (!st || !st.isLive) return "";
+    return `
+      <div class="live-banner">
+        <div>
+          <div class="live-banner-badge">Live Now · ${st.listeners || 0} listening</div>
+          <div style="font-weight:700;font-size:1.05rem;">${escapeHtml(st.title || "Live Bayan")}</div>
+          <div style="font-size:0.82rem;color:var(--text-muted);">${escapeHtml(st.speaker || "Baytul-Eman")}</div>
+        </div>
+        <button class="pill-btn live-btn" id="heroListenLiveBtn">▶ Listen Live</button>
+      </div>
+    `;
+  }
+
   function renderDiscover() {
     const counts = state.config?.counts || {};
     const topFolders = state.folders.filter((f) => f.depth === 1);
     const featured = state.tracks.slice(0, 12);
 
     viewRoot.innerHTML = `
+      ${renderLiveBanner()}
       <section class="hero">
         <div class="hero-inner">
           <div class="hero-copy">
@@ -1060,6 +1359,8 @@
       const first = state.tracks.find((t) => t.isPlayable);
       if (first) playTrack(first, state.tracks);
     };
+    const liveBtn = $("heroListenLiveBtn");
+    if (liveBtn) liveBtn.onclick = listenLive;
     $("heroCreatePlBtn").onclick = () => openCreatePlaylistModal();
     $("seeAllCols").onclick = () => navigate("collections");
     $("seeAllTracks").onclick = () => navigate("library");
@@ -1613,13 +1914,182 @@
     });
   }
 
+  function renderLiveView() {
+    const st = state.liveStatus || {};
+    if (st.isLive) {
+      viewRoot.innerHTML = `
+        <div class="live-hero-card is-on">
+          <span class="on-air-pill live">Live Broadcast</span>
+          <h2>${escapeHtml(st.title || "Live Bayan")}</h2>
+          <p style="color:var(--text-muted);margin:0;">${escapeHtml(st.speaker || "Baytul-Eman")}</p>
+          <div class="live-meta-row">
+            <span class="live-meta-chip">◉ ${st.listeners || 0} listening</span>
+            <span class="live-meta-chip">Started ${escapeHtml(formatDate(st.startedAt) || "just now")}</span>
+          </div>
+          <button class="pill-btn live-btn" id="joinLiveBtn" style="padding:12px 26px;font-size:0.95rem;">
+            ${state.isListeningLive && !audio.paused ? "❚❚ Listening Live" : "▶ Listen Live"}
+          </button>
+        </div>
+      `;
+      $("joinLiveBtn").onclick = () => {
+        if (state.isListeningLive && !audio.paused) audio.pause();
+        else listenLive();
+      };
+    } else {
+      viewRoot.innerHTML = `
+        <div class="live-hero-card">
+          <span class="on-air-pill">Off Air</span>
+          <h2>No Live Broadcast Right Now</h2>
+          <p style="color:var(--text-muted);max-width:460px;margin:0 auto 20px;">When a live bayan or reminder begins, it will appear right here automatically. Meanwhile, explore the library below.</p>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="pill-btn gold-btn" id="liveBrowseBtn">♫ Browse All Audio</button>
+            <button class="pill-btn" id="liveAdminBtn">🎙 Admin Studio</button>
+          </div>
+        </div>
+      `;
+      $("liveBrowseBtn").onclick = () => navigate("library");
+      $("liveAdminBtn").onclick = () => navigate("admin");
+    }
+  }
+
+  function renderAdminView() {
+    if (!state.admin) {
+      viewRoot.innerHTML = `
+        <div class="admin-login-card">
+          <div class="eyebrow">✦ Broadcaster Access</div>
+          <h2>Admin Login</h2>
+          <p>Sign in with your administrator credentials to start a live microphone audio broadcast on Baytul-Eman.</p>
+          <form id="adminLoginForm">
+            <div class="form-field">
+              <label for="adminUserInput">Username</label>
+              <input id="adminUserInput" type="text" autocomplete="username" placeholder="Enter username" required autofocus />
+            </div>
+            <div class="form-field">
+              <label for="adminPassInput">Password</label>
+              <input id="adminPassInput" type="password" autocomplete="current-password" placeholder="Enter password" required />
+            </div>
+            <button type="submit" class="pill-btn gold-btn" style="width:100%;padding:11px;margin-top:6px;">Sign In as Admin</button>
+          </form>
+        </div>
+      `;
+      $("adminLoginForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const username = $("adminUserInput").value.trim();
+        const password = $("adminPassInput").value;
+        try {
+          const data = await api("/api/admin/login", {
+            method: "POST",
+            body: JSON.stringify({ username, password }),
+          });
+          state.admin = { username: data.username };
+          updateAdminNavUI();
+          toast(`Welcome, ${data.username}! Admin Studio ready.`, "ok");
+          renderAdminView();
+        } catch (err) {
+          toast(err.message || "Invalid username or password.", "err");
+        }
+      };
+      return;
+    }
+
+    const b = state.broadcast;
+    const st = state.liveStatus || {};
+    viewRoot.innerHTML = `
+      <div class="section-head" style="margin-top:0;">
+        <div>
+          <h2>Live Broadcast Studio</h2>
+          <div class="sub">Signed in as <strong>${escapeHtml(state.admin.username)}</strong></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="on-air-pill ${b.active ? "live" : ""}">${b.active ? "On Air" : "Off Air"}</span>
+          <button class="pill-btn danger-btn" id="adminLogoutBtn">Sign Out</button>
+        </div>
+      </div>
+
+      <div class="studio-grid">
+        <div class="studio-card">
+          <h3>Broadcast Settings</h3>
+          <div class="form-field">
+            <label for="studioTitleInput">Session Title</label>
+            <input id="studioTitleInput" type="text" maxlength="120" placeholder="e.g., Live Jumu'ah Bayan" value="${escapeHtml(st.title || "Live Bayan")}" ${b.active ? "disabled" : ""} />
+          </div>
+          <div class="form-field">
+            <label for="studioSpeakerInput">Speaker / Host</label>
+            <input id="studioSpeakerInput" type="text" maxlength="100" placeholder="e.g., Baytul-Eman" value="${escapeHtml(st.speaker || "Baytul-Eman")}" ${b.active ? "disabled" : ""} />
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+            ${
+              b.active
+                ? `<button class="pill-btn danger-btn" id="stopLiveBtn" style="flex:1;padding:11px;">⏹ End Broadcast</button>
+                   <button class="pill-btn" id="muteMicBtn" style="padding:11px 16px;">${b.muted ? "🔇 Unmute Mic" : "🎙 Mute Mic"}</button>`
+                : `<button class="pill-btn live-btn" id="goLiveBtn" style="flex:1;padding:12px;">🎙 Go Live from Microphone</button>`
+            }
+          </div>
+          <p style="font-size:0.78rem;color:var(--text-dim);margin:14px 0 0;line-height:1.5;">
+            Your browser will ask for microphone permission. Keep this tab open while broadcasting — listeners can join immediately from <strong>Discover</strong> or <strong>Live Now</strong>.
+          </p>
+        </div>
+
+        <div class="studio-card">
+          <h3>Microphone Monitor</h3>
+          <canvas id="micCanvas" class="mic-canvas" width="520" height="112"></canvas>
+          <div class="studio-stats">
+            <div class="studio-stat">
+              <strong id="studioElapsed">${b.active ? formatTime((Date.now() - b.startedMs) / 1000) : "0:00"}</strong>
+              <span>Duration</span>
+            </div>
+            <div class="studio-stat">
+              <strong id="studioListeners">${st.listeners || 0}</strong>
+              <span>Listeners</span>
+            </div>
+            <div class="studio-stat">
+              <strong id="studioBytes">${formatBytes(b.bytesSent)}</strong>
+              <span>Streamed</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $("adminLogoutBtn").onclick = async () => {
+      if (state.broadcast.active) await stopLiveBroadcast();
+      await api("/api/admin/logout", { method: "POST" });
+      state.admin = null;
+      updateAdminNavUI();
+      toast("Admin signed out.");
+      renderAdminView();
+    };
+    const goBtn = $("goLiveBtn");
+    if (goBtn) goBtn.onclick = startLiveBroadcast;
+    const stopBtn = $("stopLiveBtn");
+    if (stopBtn) stopBtn.onclick = stopLiveBroadcast;
+    const muteBtn = $("muteMicBtn");
+    if (muteBtn) {
+      muteBtn.onclick = () => {
+        const bState = state.broadcast;
+        bState.muted = !bState.muted;
+        if (bState.mediaStream) {
+          bState.mediaStream.getAudioTracks().forEach((t) => (t.enabled = !bState.muted));
+        }
+        muteBtn.textContent = bState.muted ? "🔇 Unmute Mic" : "🎙 Mute Mic";
+        toast(bState.muted ? "Microphone muted" : "Microphone unmuted");
+      };
+    }
+  }
+
   // ------------------------------------------------------------------ Boot
   async function boot() {
     bindGlobalEvents();
     updateQueueUI();
+    window.addEventListener("beforeunload", () => {
+      if (state.broadcast.active) {
+        navigator.sendBeacon("/api/admin/live/stop");
+      }
+    });
     try {
-      await Promise.all([loadConfig(), loadMe(), loadLibrary()]);
+      await Promise.all([loadConfig(), loadMe(), loadAdminMe(), loadLibrary(), loadLiveStatus()]);
       renderView();
+      setInterval(loadLiveStatus, 5000);
     } catch (err) {
       viewRoot.innerHTML = `<div class="empty-state"><h3>Unable to load app</h3><p>${escapeHtml(err.message)}</p></div>`;
     }

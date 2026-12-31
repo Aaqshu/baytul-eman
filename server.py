@@ -9,7 +9,10 @@ Features:
   - Pre-seeded folder hierarchy for "byans" (1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o)
 """
 
+import collections
 import datetime
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
@@ -19,6 +22,7 @@ import sqlite3
 import ssl
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,7 +36,9 @@ PUBLIC_DIR = BASE_DIR / "public"
 AUDIO_EXTENSIONS = {"mp3", "wma", "m4a", "wav", "ogg", "aac", "flac"}
 PLAYABLE_EXTENSIONS = {"mp3", "m4a", "wav", "ogg", "aac", "flac"}
 SESSION_COOKIE = "baytuleman_session"
+ADMIN_SESSION_COOKIE = "baytuleman_admin_session"
 SESSION_TTL_DAYS = 30
+ADMIN_SESSION_TTL_HOURS = 12
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 
 # Verified structure from https://drive.google.com/drive/folders/1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o
@@ -109,8 +115,184 @@ GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 STREAM_MODE = os.environ.get("STREAM_MODE", "proxy").strip().lower()
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false").strip().lower() == "true"
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "aaquibdata@gmail.com").split(",") if e.strip()}
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "").strip()
+ADMIN_PASSWORD_HASH = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
+ADMIN_PASSWORD_RAW = os.environ.get("ADMIN_PASSWORD", "")
+
+if not ADMIN_PASSWORD_HASH and ADMIN_PASSWORD_RAW:
+    _salt = secrets.token_hex(16)
+    _dk = hashlib.pbkdf2_hmac("sha256", ADMIN_PASSWORD_RAW.encode("utf-8"), _salt.encode("utf-8"), 200000).hex()
+    ADMIN_PASSWORD_HASH = f"pbkdf2_sha256$200000${_salt}${_dk}"
 
 SYNC_LOCK = threading.Lock()
+
+
+def verify_admin_credentials(username: str, password: str) -> bool:
+    if not ADMIN_USERNAME or not ADMIN_PASSWORD_HASH:
+        return False
+    user_ok = hmac.compare_digest((username or "").strip().lower(), ADMIN_USERNAME.lower())
+    try:
+        algo, iters_s, salt, expected_hex = ADMIN_PASSWORD_HASH.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        actual_hex = hashlib.pbkdf2_hmac(
+            "sha256", (password or "").encode("utf-8"), salt.encode("utf-8"), int(iters_s)
+        ).hex()
+        pass_ok = hmac.compare_digest(actual_hex, expected_hex)
+    except Exception:
+        pass_ok = False
+    return user_ok and pass_ok
+
+
+class LiveBroadcastHub:
+    """Thread-safe in-memory relay for live microphone audio broadcasts."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self.is_live = False
+        self.stream_id = ""
+        self.title = ""
+        self.speaker = ""
+        self.mime_type = "audio/webm"
+        self.started_at = ""
+        self.init_chunk = b""
+        self.chunks = collections.deque(maxlen=60)
+        self.latest_seq = -1
+        self.chunks_received = 0
+        self.bytes_sent = 0
+        self.listeners = 0
+
+    def start(self, title: str, speaker: str, mime_type: str) -> dict:
+        clean_mime = (mime_type or "audio/webm").split(";")[0].strip().lower()
+        if clean_mime not in {"audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac"}:
+            clean_mime = "audio/webm"
+        with self._cond:
+            self.is_live = True
+            self.stream_id = secrets.token_hex(8)
+            self.title = (title or "Live Bayan").strip()[:120]
+            self.speaker = (speaker or "Baytul-Eman").strip()[:100]
+            self.mime_type = clean_mime
+            self.started_at = utc_now()
+            self.init_chunk = b""
+            self.chunks.clear()
+            self.latest_seq = -1
+            self.chunks_received = 0
+            self.bytes_sent = 0
+            self._cond.notify_all()
+            return self.status_locked()
+
+    def push_chunk(self, stream_id: str, seq: int, data: bytes) -> dict:
+        with self._cond:
+            if not self.is_live or stream_id != self.stream_id:
+                raise ValueError("No active broadcast matching this stream ID.")
+            if seq == 0 or not self.init_chunk:
+                self.init_chunk = data
+            else:
+                self.chunks.append((seq, data))
+            self.latest_seq = seq
+            self.chunks_received += 1
+            self.bytes_sent += len(data)
+            self._cond.notify_all()
+            return {
+                "ok": True,
+                "seq": seq,
+                "listeners": self.listeners,
+                "chunksReceived": self.chunks_received,
+                "bytesSent": self.bytes_sent,
+            }
+
+    def stop(self) -> dict:
+        with self._cond:
+            self.is_live = False
+            self.init_chunk = b""
+            self.chunks.clear()
+            self._cond.notify_all()
+            return self.status_locked()
+
+    def status_locked(self) -> dict:
+        return {
+            "isLive": self.is_live,
+            "streamId": self.stream_id if self.is_live else "",
+            "title": self.title if self.is_live else "",
+            "speaker": self.speaker if self.is_live else "",
+            "mimeType": self.mime_type if self.is_live else "",
+            "startedAt": self.started_at if self.is_live else "",
+            "latestSeq": self.latest_seq if self.is_live else -1,
+            "chunksReceived": self.chunks_received if self.is_live else 0,
+            "bytesSent": self.bytes_sent if self.is_live else 0,
+            "listeners": self.listeners if self.is_live else 0,
+        }
+
+    def status(self) -> dict:
+        with self._cond:
+            return self.status_locked()
+
+    def stream_to(self, handler: BaseHTTPRequestHandler) -> None:
+        with self._cond:
+            if not self.is_live:
+                handler.send_json(404, {"error": "No live broadcast is currently active."})
+                return
+            stream_id = self.stream_id
+            mime = self.mime_type
+            # Wait briefly for init_chunk if broadcast just started
+            deadline = time.monotonic() + 5.0
+            while self.is_live and self.stream_id == stream_id and not self.init_chunk and time.monotonic() < deadline:
+                self._cond.wait(timeout=0.5)
+            if not self.is_live or self.stream_id != stream_id or not self.init_chunk:
+                handler.send_json(503, {"error": "Live stream is starting up. Please try again in a moment."})
+                return
+            init_data = self.init_chunk
+            # Start from the newest buffered chunk for ultra-low latency
+            last_seq = 0
+            initial_tail = []
+            if self.chunks:
+                seq_last, data_last = self.chunks[-1]
+                initial_tail.append((seq_last, data_last))
+                last_seq = seq_last
+            self.listeners += 1
+
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", mime)
+            handler.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            handler.send_header("Pragma", "no-cache")
+            handler.send_header("X-Accel-Buffering", "no")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+
+            handler.wfile.write(init_data)
+            for _, chunk in initial_tail:
+                handler.wfile.write(chunk)
+            handler.wfile.flush()
+
+            while True:
+                pending = []
+                with self._cond:
+                    if not self.is_live or self.stream_id != stream_id:
+                        break
+                    for seq, data in self.chunks:
+                        if seq > last_seq:
+                            pending.append((seq, data))
+                    if not pending:
+                        self._cond.wait(timeout=2.0)
+                        if not self.is_live or self.stream_id != stream_id:
+                            break
+                        for seq, data in self.chunks:
+                            if seq > last_seq:
+                                pending.append((seq, data))
+                for seq, data in pending:
+                    handler.wfile.write(data)
+                    last_seq = seq
+                if pending:
+                    handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with self._cond:
+                self.listeners = max(0, self.listeners - 1)
+
+
+LIVE_HUB = LiveBroadcastHub()
 
 
 def utc_now() -> str:
@@ -232,6 +414,13 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS sync_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_sessions (
+                token TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
             """
         )
@@ -520,23 +709,61 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def get_cookie_value(self, cookie_name: str) -> str:
+        raw_cookie = self.headers.get("Cookie", "")
+        if not raw_cookie:
+            return ""
+        # Parse manually because Google Identity Services sets a JSON `g_state` cookie
+        # that causes Python 3.9's http.cookies.SimpleCookie to silently stop parsing.
+        prefix = f"{cookie_name}="
+        for part in raw_cookie.split(";"):
+            item = part.strip()
+            if item.startswith(prefix):
+                return item[len(prefix):].strip().strip('"')
+        return ""
+
     def get_session_token(self) -> str:
         auth_hdr = self.headers.get("Authorization", "")
         if auth_hdr.startswith("Bearer "):
             tok = auth_hdr[7:].strip()
             if tok:
                 return tok
-        raw_cookie = self.headers.get("Cookie", "")
-        if not raw_cookie:
-            return ""
-        # Parse manually because Google Identity Services sets a JSON `g_state` cookie
-        # that causes Python 3.9's http.cookies.SimpleCookie to silently stop parsing.
-        prefix = f"{SESSION_COOKIE}="
-        for part in raw_cookie.split(";"):
-            item = part.strip()
-            if item.startswith(prefix):
-                return item[len(prefix):].strip().strip('"')
-        return ""
+        return self.get_cookie_value(SESSION_COOKIE)
+
+    def get_admin_session_token(self) -> str:
+        return self.get_cookie_value(ADMIN_SESSION_COOKIE)
+
+    def get_current_admin(self):
+        token = self.get_admin_session_token()
+        if not token:
+            return None
+        conn = get_db()
+        try:
+            row = conn.execute(
+                "SELECT username, expires_at FROM admin_sessions WHERE token = ?", (token,)
+            ).fetchone()
+            if not row:
+                return None
+            if row["expires_at"] < utc_now():
+                conn.execute("DELETE FROM admin_sessions WHERE token = ?", (token,))
+                conn.commit()
+                return None
+            return {"username": row["username"]}
+        finally:
+            conn.close()
+
+    def build_cookie_header(self, name: str, token: str, max_age: int) -> tuple:
+        parts = [f"{name}={token}", "Path=/", "HttpOnly", "SameSite=Lax", f"Max-Age={max_age}"]
+        if COOKIE_SECURE:
+            parts.append("Secure")
+        return ("Set-Cookie", "; ".join(parts))
+
+    def require_admin(self):
+        admin = self.get_current_admin()
+        if not admin:
+            self.send_json(401, {"error": "Admin login required.", "code": "ADMIN_REQUIRED"})
+            return None
+        return admin
 
     def get_current_user(self):
         token = self.get_session_token()
@@ -597,6 +824,13 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.handle_get_library(qs)
         elif path == "/api/auth/me":
             self.send_json(200, {"user": self.get_current_user()})
+        elif path == "/api/admin/me":
+            admin = self.get_current_admin()
+            self.send_json(200, {"isAdmin": bool(admin), "username": admin["username"] if admin else ""})
+        elif path == "/api/live/status":
+            self.send_json(200, LIVE_HUB.status())
+        elif path == "/api/live/stream":
+            LIVE_HUB.stream_to(self)
         elif path == "/api/playlists":
             self.handle_get_playlists()
         elif re.match(r"^/api/playlists/(\d+)$", path):
@@ -627,6 +861,16 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                 self.handle_google_login()
             elif path == "/api/auth/logout":
                 self.handle_logout()
+            elif path == "/api/admin/login":
+                self.handle_admin_login()
+            elif path == "/api/admin/logout":
+                self.handle_admin_logout()
+            elif path == "/api/admin/live/start":
+                self.handle_live_start()
+            elif path == "/api/admin/live/chunk":
+                self.handle_live_chunk()
+            elif path == "/api/admin/live/stop":
+                self.handle_live_stop()
             elif path == "/api/playlists":
                 self.handle_create_playlist()
             elif re.match(r"^/api/playlists/(\d+)/tracks$", path):
@@ -932,6 +1176,72 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                 conn.close()
         cookie_hdr = self.build_session_cookie_header("", 0)
         self.send_json(200, {"ok": True}, extra_headers=[cookie_hdr])
+
+    def handle_admin_login(self) -> None:
+        body = self.read_json_body()
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        if not verify_admin_credentials(username, password):
+            self.send_json(401, {"error": "Invalid admin username or password."})
+            return
+        now = utc_now()
+        token = secrets.token_urlsafe(32)
+        expires_at = (
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=ADMIN_SESSION_TTL_HOURS)
+        ).isoformat(timespec="seconds").replace("+00:00", "Z")
+        conn = get_db()
+        try:
+            conn.execute(
+                "INSERT INTO admin_sessions (token, username, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                (token, ADMIN_USERNAME, expires_at, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        cookie_hdr = self.build_cookie_header(ADMIN_SESSION_COOKIE, token, ADMIN_SESSION_TTL_HOURS * 3600)
+        self.send_json(200, {"isAdmin": True, "username": ADMIN_USERNAME}, extra_headers=[cookie_hdr])
+
+    def handle_admin_logout(self) -> None:
+        token = self.get_admin_session_token()
+        if token:
+            conn = get_db()
+            try:
+                conn.execute("DELETE FROM admin_sessions WHERE token = ?", (token,))
+                conn.commit()
+            finally:
+                conn.close()
+        cookie_hdr = self.build_cookie_header(ADMIN_SESSION_COOKIE, "", 0)
+        self.send_json(200, {"ok": True}, extra_headers=[cookie_hdr])
+
+    def handle_live_start(self) -> None:
+        if not self.require_admin():
+            return
+        body = self.read_json_body()
+        title = (body.get("title") or "Live Bayan").strip()
+        speaker = (body.get("speaker") or "Baytul-Eman").strip()
+        mime_type = (body.get("mimeType") or "audio/webm").strip()
+        status = LIVE_HUB.start(title, speaker, mime_type)
+        self.send_json(200, status)
+
+    def handle_live_chunk(self) -> None:
+        if not self.require_admin():
+            return
+        stream_id = (self.headers.get("X-Stream-Id") or "").strip()
+        try:
+            seq = int(self.headers.get("X-Chunk-Seq") or "-1")
+        except ValueError:
+            raise ValueError("Invalid chunk sequence number.")
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0 or length > 2 * 1024 * 1024:
+            raise ValueError("Invalid audio chunk size.")
+        data = self.rfile.read(length)
+        result = LIVE_HUB.push_chunk(stream_id, seq, data)
+        self.send_json(200, result)
+
+    def handle_live_stop(self) -> None:
+        if not self.require_admin():
+            return
+        self.send_json(200, LIVE_HUB.stop())
 
     def handle_get_playlists(self) -> None:
         user = self.require_user()
@@ -1298,6 +1608,7 @@ def main() -> None:
     print(f"  Drive Folder: {DRIVE_FOLDER_ID}")
     print(f"  API Key Set : {'YES' if DRIVE_API_KEY else 'NO (add GOOGLE_DRIVE_API_KEY to .env)'}")
     print(f"  Google Auth : {'YES' if GOOGLE_CLIENT_ID else 'NO (add GOOGLE_CLIENT_ID to .env)'}")
+    print(f"  Admin Login : {'YES (' + ADMIN_USERNAME + ')' if ADMIN_USERNAME and ADMIN_PASSWORD_HASH else 'NO (add ADMIN_USERNAME/ADMIN_PASSWORD_HASH to .env)'}")
     print(f"  SQLite DB   : {SQLITE_PATH}")
     print(f"  Stream Mode : {STREAM_MODE}")
     print("=" * 60)
