@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: baytuleman-audio
+    name: baytul-eman
     runtime: python
     plan: free
     buildCommand: ""

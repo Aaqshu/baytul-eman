@@ -1,6 +1,6 @@
-# Baytuleman Audio
+# Baytul-Eman
 
-A web-based media player designed for your shared Google Drive **`byans`** folder (`1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o`), built with zero external dependencies (**Python 3 + SQLite + modern HTML/CSS/JS**).
+**Life for souls** — A web-based media player designed for your shared Google Drive **`byans`** folder (`1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o`), built with zero external dependencies (**Python 3 + SQLite + modern HTML/CSS/JS**).
 
 ## Features
 - **Eye-catching dark emerald & gold UI** — responsive across desktop, tablet, and mobile

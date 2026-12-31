@@ -683,7 +683,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         self.send_json(
             200,
             {
-                "appName": "Baytuleman Audio",
+                "appName": "Baytul-Eman",
                 "driveFolderId": DRIVE_FOLDER_ID,
                 "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
                 "hasApiKey": bool(DRIVE_API_KEY),
@@ -1272,7 +1272,7 @@ def main() -> None:
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), BaytulemanHandler)
     print("=" * 60)
-    print("  Baytuleman Audio Media Player")
+    print("  Baytul-Eman — Life for souls")
     print(f"  Local URL   : http://{HOST}:{PORT}")
     print(f"  Drive Folder: {DRIVE_FOLDER_ID}")
     print(f"  API Key Set : {'YES' if DRIVE_API_KEY else 'NO (add GOOGLE_DRIVE_API_KEY to .env)'}")

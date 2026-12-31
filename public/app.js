@@ -731,7 +731,7 @@
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
       artist: track.folderPath,
-      album: "Baytuleman Audio",
+      album: "Baytul-Eman",
     });
     navigator.mediaSession.setActionHandler("play", () => audio.play());
     navigator.mediaSession.setActionHandler("pause", () => audio.pause());
@@ -1094,7 +1094,8 @@
         <div class="hero-inner">
           <div class="hero-copy">
             <div class="eyebrow">✦ Google Drive Library · byans</div>
-            <h1>Baytuleman Audio</h1>
+            <h1>Baytul-Eman</h1>
+            <div class="hero-tagline">Life for souls</div>
             <p>Stream spiritual bayans and reflections straight from Google Drive. Effortless playback with sleep timer, speed control, and Google Sign-In playlists saved in SQLite.</p>
             <div class="hero-btns">
               <button class="pill-btn gold-btn" id="heroPlayBtn">▶ Start Listening</button>

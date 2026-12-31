@@ -364,12 +364,21 @@ button { cursor: pointer; background: none; border: none; }
   margin-bottom: 14px;
 }
 .hero h1 {
-  margin: 0 0 10px;
+  margin: 0 0 4px;
   font-family: "Amiri", Georgia, serif;
   font-size: clamp(2rem, 4vw, 2.9rem);
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1.08;
   color: #fffdf7;
+}
+.hero-tagline {
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+  margin-bottom: 12px;
+  opacity: 0.92;
 }
 .hero p { margin: 0 0 20px; color: var(--text-muted); font-size: 0.96rem; line-height: 1.55; }
 .hero-btns { display: flex; flex-wrap: wrap; gap: 10px; }
