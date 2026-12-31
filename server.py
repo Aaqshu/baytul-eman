@@ -142,6 +142,36 @@ if not ADMIN_PASSWORD_HASH and ADMIN_PASSWORD_RAW:
     ADMIN_PASSWORD_HASH = f"pbkdf2_sha256$200000${_salt}${_dk}"
 
 SYNC_LOCK = threading.Lock()
+DRIVE_OAUTH_STATES = {}
+
+
+def get_stored_drive_refresh_token() -> str:
+    if GOOGLE_DRIVE_REFRESH_TOKEN:
+        return GOOGLE_DRIVE_REFRESH_TOKEN
+    try:
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT value FROM sync_meta WHERE key = 'drive_refresh_token'").fetchone()
+            return row[0].strip() if row and row[0] else ""
+        finally:
+            conn.close()
+    except Exception:
+        return ""
+
+
+def set_stored_drive_refresh_token(token: str) -> None:
+    conn = get_db()
+    try:
+        if token:
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('drive_refresh_token', ?)",
+                (token.strip(),),
+            )
+        else:
+            conn.execute("DELETE FROM sync_meta WHERE key = 'drive_refresh_token'")
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def verify_admin_credentials(username: str, password: str) -> bool:
@@ -707,17 +737,18 @@ def collection_display_name(folder_path: str) -> str:
 
 
 def has_drive_upload_auth() -> bool:
-    return bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and GOOGLE_DRIVE_REFRESH_TOKEN)
+    return bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and get_stored_drive_refresh_token())
 
 
 def get_drive_access_token() -> str:
-    if not has_drive_upload_auth():
+    refresh_token = get_stored_drive_refresh_token()
+    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and refresh_token):
         raise RuntimeError("Drive upload OAuth credentials are not configured.")
     body = urllib.parse.urlencode(
         {
             "client_id": GOOGLE_CLIENT_ID,
             "client_secret": GOOGLE_CLIENT_SECRET,
-            "refresh_token": GOOGLE_DRIVE_REFRESH_TOKEN,
+            "refresh_token": refresh_token,
             "grant_type": "refresh_token",
         }
     ).encode("utf-8")
@@ -852,6 +883,7 @@ def check_storage_status(create_alert: bool = True) -> dict:
     return {
         "source": source,
         "driveUploadReady": has_drive_upload_auth(),
+        "hasClientSecret": bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET),
         "smtpConfigured": bool(SMTP_HOST and SMTP_USER and SMTP_PASS),
         "limitBytes": limit_bytes,
         "usageBytes": usage_bytes,
@@ -1105,6 +1137,10 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.handle_serve_local_upload(int(path.rsplit("/", 1)[-1]), admin_only=True, as_download=False)
         elif path == "/api/admin/notifications":
             self.handle_admin_get_notifications()
+        elif path == "/api/admin/drive/connect":
+            self.handle_admin_drive_connect()
+        elif path == "/api/admin/drive/callback":
+            self.handle_admin_drive_callback(qs)
         elif path == "/api/uploads/me":
             self.handle_user_list_uploads()
         elif re.match(r"^/api/uploads/stream/(\d+)$", path):
@@ -1164,6 +1200,8 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                 self.handle_admin_mark_notifications_read()
             elif path == "/api/admin/storage/check":
                 self.handle_admin_check_storage()
+            elif path == "/api/admin/drive/disconnect":
+                self.handle_admin_drive_disconnect()
             elif path == "/api/playlists":
                 self.handle_create_playlist()
             elif re.match(r"^/api/playlists/(\d+)/tracks$", path):
@@ -1978,6 +2016,92 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             return
         storage = check_storage_status(create_alert=True)
         self.send_json(200, {"storage": storage})
+
+    def _get_origin(self) -> str:
+        proto = self.headers.get("X-Forwarded-Proto") or ("https" if COOKIE_SECURE else "http")
+        host = self.headers.get("Host") or f"127.0.0.1:{PORT}"
+        return f"{proto}://{host}"
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def handle_admin_drive_connect(self) -> None:
+        if not self.require_admin():
+            return
+        if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
+            self.send_json(400, {"error": "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required in .env."})
+            return
+        state = secrets.token_urlsafe(24)
+        redirect_uri = f"{self._get_origin()}/api/admin/drive/callback"
+        DRIVE_OAUTH_STATES[state] = {"ts": time.monotonic(), "redirect_uri": redirect_uri}
+        # Prune stale states (>15 min)
+        now_m = time.monotonic()
+        for k in list(DRIVE_OAUTH_STATES.keys()):
+            if now_m - DRIVE_OAUTH_STATES[k]["ts"] > 900:
+                DRIVE_OAUTH_STATES.pop(k, None)
+        params = urllib.parse.urlencode(
+            {
+                "client_id": GOOGLE_CLIENT_ID,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "https://www.googleapis.com/auth/drive",
+                "access_type": "offline",
+                "prompt": "consent",
+                "login_hint": "aaquibdata@gmail.com",
+                "state": state,
+            }
+        )
+        self._redirect(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+    def handle_admin_drive_callback(self, qs: dict) -> None:
+        err = (qs.get("error", [""])[0] or "").strip()
+        if err:
+            self._redirect(f"/?admin_drive=error&msg={urllib.parse.quote(err)}")
+            return
+        state = (qs.get("state", [""])[0] or "").strip()
+        code = (qs.get("code", [""])[0] or "").strip()
+        saved = DRIVE_OAUTH_STATES.pop(state, None)
+        if not saved or not code:
+            self._redirect("/?admin_drive=error&msg=invalid_state")
+            return
+        body = urllib.parse.urlencode(
+            {
+                "code": code,
+                "client_id": GOOGLE_CLIENT_ID,
+                "client_secret": GOOGLE_CLIENT_SECRET,
+                "redirect_uri": saved["redirect_uri"],
+                "grant_type": "authorization_code",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        ctx = ssl.create_default_context()
+        try:
+            with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+                tokens = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            self._redirect(f"/?admin_drive=error&msg={urllib.parse.quote(str(e)[:120])}")
+            return
+        refresh_token = (tokens.get("refresh_token") or "").strip()
+        if not refresh_token:
+            self._redirect("/?admin_drive=error&msg=no_refresh_token")
+            return
+        set_stored_drive_refresh_token(refresh_token)
+        check_storage_status(create_alert=True)
+        self._redirect("/?admin_drive=connected")
+
+    def handle_admin_drive_disconnect(self) -> None:
+        if not self.require_admin():
+            return
+        set_stored_drive_refresh_token("")
+        self.send_json(200, {"ok": True})
 
     def handle_get_playlists(self) -> None:
         user = self.require_user()

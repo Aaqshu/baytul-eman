@@ -2392,7 +2392,23 @@
             <div class="quota-bar-fill ${s.isLow ? "low" : ""}" style="width:${usedPct}%;"></div>
           </div>
           <div style="font-size:0.76rem;color:var(--text-dim);">
-            ${s.driveUploadReady ? "Connected directly to Google Drive storage quota API." : "Showing server disk space until GOOGLE_CLIENT_SECRET & GOOGLE_DRIVE_REFRESH_TOKEN are added to .env for Drive quota checks."}
+            ${
+              s.driveUploadReady
+                ? "Connected directly to Google Drive storage quota API. Approved uploads automatically save into your Drive folders."
+                : s.hasClientSecret
+                  ? "Click below to authorize <strong>aaquibdata@gmail.com</strong> once — approved uploads will automatically save into your Google Drive folder and monitor real Drive free space (&lt; 1 GB alerts)."
+                  : "Add <code>GOOGLE_CLIENT_SECRET</code> to <code>.env</code> to enable 1-click Google Drive upload connection."
+            }
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            ${
+              s.driveUploadReady
+                ? `<span class="status-pill approved" style="padding:7px 14px;">✓ Drive Upload Connected</span>
+                   <button class="pill-btn danger-btn" id="disconnectDriveBtn">Disconnect</button>`
+                : s.hasClientSecret
+                  ? `<a class="pill-btn gold-btn" href="/api/admin/drive/connect">Connect Google Drive Uploads</a>`
+                  : ""
+            }
           </div>
         </div>
 
@@ -2566,6 +2582,17 @@
         toast("All alerts marked read.");
       };
     }
+    const discDrive = $("disconnectDriveBtn");
+    if (discDrive) {
+      discDrive.onclick = async () => {
+        if (!confirm("Disconnect Google Drive upload access?")) return;
+        await api("/api/admin/drive/disconnect", { method: "POST" });
+        await Promise.all([loadAdminNotifications(), loadAdminUploads()]);
+        updateAdminNavUI();
+        renderAdminView();
+        toast("Drive upload access disconnected.");
+      };
+    }
   }
 
   // ------------------------------------------------------------------ Boot
@@ -2579,6 +2606,19 @@
     });
     try {
       await Promise.all([loadConfig(), loadMe(), loadAdminMe(), loadLibrary(), loadLiveStatus()]);
+      const qp = new URLSearchParams(window.location.search);
+      if (qp.get("admin_drive") === "connected") {
+        window.history.replaceState({}, "", "/");
+        state.view = "admin";
+        state.adminTab = "alerts";
+        toast("Google Drive uploads & storage monitoring connected!", "ok");
+      } else if (qp.get("admin_drive") === "error") {
+        const msg = qp.get("msg") || "Authorization failed";
+        window.history.replaceState({}, "", "/");
+        state.view = "admin";
+        state.adminTab = "alerts";
+        toast(`Could not connect Drive: ${msg}`, "err");
+      }
       renderView();
       setInterval(loadLiveStatus, 5000);
     } catch (err) {
