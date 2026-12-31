@@ -22,6 +22,7 @@ import shutil
 import smtplib
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -37,7 +38,7 @@ BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 
 AUDIO_EXTENSIONS = {"mp3", "wma", "m4a", "wav", "ogg", "aac", "flac"}
-PLAYABLE_EXTENSIONS = {"mp3", "m4a", "wav", "ogg", "aac", "flac"}
+PLAYABLE_EXTENSIONS = {"mp3", "wma", "m4a", "wav", "ogg", "aac", "flac"}
 SESSION_COOKIE = "baytuleman_session"
 ADMIN_SESSION_COOKIE = "baytuleman_admin_session"
 SESSION_TTL_DAYS = 30
@@ -132,6 +133,7 @@ SMTP_PASS = os.environ.get("SMTP_PASS", "").strip()
 ADMIN_ALERT_EMAIL = os.environ.get("ADMIN_ALERT_EMAIL", "aaquibdata@gmail.com").strip()
 
 UPLOADS_DIR = BASE_DIR / "data" / "uploads"
+TRANSCODE_DIR = BASE_DIR / "data" / "transcoded"
 UPLOAD_BATCH_LIMIT = 5
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB per file
 LOW_SPACE_THRESHOLD_BYTES = 1024 * 1024 * 1024  # 1 GB
@@ -529,6 +531,8 @@ def init_db() -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('sync_status', 'seeded')"
             )
+        # Ensure all WMA tracks are marked playable (transcoded on-the-fly to MP3 via ffmpeg)
+        conn.execute("UPDATE tracks SET is_playable = 1 WHERE LOWER(ext) = 'wma' AND is_playable = 0")
         conn.commit()
     finally:
         conn.close()
@@ -960,7 +964,8 @@ def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> d
             stream_url = f"/api/uploads/stream/{urllib.parse.quote(uid)}"
     else:
         if is_playable and DRIVE_API_KEY:
-            if STREAM_MODE == "direct":
+            # Always proxy WMA tracks so the server transcodes them to browser-playable MP3
+            if STREAM_MODE == "direct" and ext.lower() != "wma":
                 stream_url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(tid)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
             else:
                 stream_url = f"/api/stream/{urllib.parse.quote(tid)}"
@@ -1379,6 +1384,141 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         result = sync_google_drive()
         self.send_json(200, result)
 
+    def serve_file_with_range(self, file_path: Path, content_type: str) -> None:
+        file_size = file_path.stat().st_size
+        start = 0
+        end = file_size - 1
+        status = 200
+        range_hdr = self.headers.get("Range")
+        if range_hdr:
+            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                if m.group(2):
+                    end = min(file_size - 1, int(m.group(2)))
+                if start <= end < file_size:
+                    status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", "inline")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+        try:
+            with file_path.open("rb") as fh:
+                fh.seek(start)
+                left = length
+                while left > 0:
+                    chunk = fh.read(min(65536, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def stream_wma_as_mp3(self, source: str, cache_key: str) -> None:
+        safe_key = re.sub(r"[^A-Za-z0-9_-]+", "_", cache_key)
+        TRANSCODE_DIR.mkdir(parents=True, exist_ok=True)
+        cached_path = TRANSCODE_DIR / f"{safe_key}.mp3"
+
+        # 1. Serve instantly from cache with full Range seeking if already transcoded
+        if cached_path.exists() and cached_path.stat().st_size > 1024:
+            self.serve_file_with_range(cached_path, "audio/mpeg")
+            return
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            self.send_json(503, {"error": "Audio converter (ffmpeg) is not installed on this server."})
+            return
+
+        # 2. Stream transcoded MP3 live while atomically saving a complete copy to cache
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel", "error",
+        ]
+        if source.startswith(("http://", "https://")):
+            cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        cmd += [
+            "-i", source,
+            "-vn",
+            "-codec:a", "libmp3lame",
+            "-b:a", "96k",
+            "-ar", "44100",
+            "-f", "mp3",
+            "pipe:1",
+        ]
+
+        part_path = TRANSCODE_DIR / f"{safe_key}.{os.getpid()}.{secrets.token_hex(4)}.part"
+        proc = None
+        completed = False
+        headers_sent = False
+        part_file = None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            first_chunk = proc.stdout.read(16384)
+            if not first_chunk:
+                err_txt = (proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()
+                self.log_message("FFMPEG FAILED for %s: %s", safe_key, err_txt[:300])
+                self.send_json(502, {"error": "Unable to convert this audio stream right now."})
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Disposition", "inline")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            headers_sent = True
+
+            part_file = part_path.open("wb")
+            self.wfile.write(first_chunk)
+            part_file.write(first_chunk)
+
+            while True:
+                chunk = proc.stdout.read(32768)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                part_file.write(chunk)
+            self.wfile.flush()
+
+            rc = proc.wait(timeout=10)
+            if rc == 0:
+                completed = True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        except Exception as e:
+            self.log_message("WMA TRANSCODE ERROR %s: %s", safe_key, e)
+            if not headers_sent:
+                self.send_json(502, {"error": "Unable to stream this audio right now."})
+        finally:
+            if part_file:
+                try:
+                    part_file.close()
+                except Exception:
+                    pass
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+            if completed and part_path.exists() and part_path.stat().st_size > 1024:
+                try:
+                    os.replace(str(part_path), str(cached_path))
+                except Exception:
+                    part_path.unlink(missing_ok=True)
+            else:
+                part_path.unlink(missing_ok=True)
+
     def handle_stream_proxy(self, file_id: str) -> None:
         if not DRIVE_API_KEY:
             self.send_json(503, {"error": "Audio service is temporarily unavailable."})
@@ -1387,7 +1527,20 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Invalid audio track ID."})
             return
 
+        # Check track extension so WMA files are transcoded seamlessly to MP3
+        ext = ""
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT ext FROM tracks WHERE id = ?", (file_id,)).fetchone()
+            if row and row["ext"]:
+                ext = row["ext"].lower()
+        finally:
+            conn.close()
+
         url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
+        if ext == "wma":
+            self.stream_wma_as_mp3(url, f"drive_{file_id}")
+            return
         headers = {"User-Agent": "BaytulEman/1.0"}
         range_hdr = self.headers.get("Range")
         if range_hdr:
@@ -1726,43 +1879,12 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "Staged file not found."})
             return
 
-        file_size = file_path.stat().st_size
-        start = 0
-        end = file_size - 1
-        status = 200
-        range_hdr = self.headers.get("Range")
-        if range_hdr:
-            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
-            if m:
-                if m.group(1):
-                    start = int(m.group(1))
-                if m.group(2):
-                    end = min(file_size - 1, int(m.group(2)))
-                if start <= end < file_size:
-                    status = 206
+        if (row["ext"] or "").lower() == "wma":
+            self.stream_wma_as_mp3(str(file_path), f"upload_{upload_id}")
+            return
 
-        length = end - start + 1
-        self.send_response(status)
         ct = row["mime_type"] or mimetypes.guess_type(row["original_filename"])[0] or "audio/mpeg"
-        self.send_header("Content-Type", ct)
-        self.send_header("Content-Disposition", "inline")
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(length))
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-        self.end_headers()
-        try:
-            with file_path.open("rb") as fh:
-                fh.seek(start)
-                left = length
-                while left > 0:
-                    chunk = fh.read(min(65536, left))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.serve_file_with_range(file_path, ct)
 
     def handle_admin_list_uploads(self) -> None:
         if not self.require_admin():

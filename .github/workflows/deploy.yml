@@ -101,6 +101,13 @@ jobs:
           set -euo pipefail
           CONTABO_DIR="$1"
           SERVICE_NAME="$2"
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "Installing ffmpeg for WMA->MP3 streaming..."
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq ffmpeg
+          fi
+          mkdir -p "${CONTABO_DIR}/data/transcoded"
           APP_PORT="$(awk -F= '/^PORT=/{print $2}' "${CONTABO_DIR}/.env" | tr -d '\r' | tail -n1)"
           APP_PORT="${APP_PORT:-8000}"
           systemctl restart "$SERVICE_NAME"

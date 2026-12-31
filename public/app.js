@@ -1448,7 +1448,7 @@
       <div class="toolbar">
         <div class="chip-row">
           <button class="chip ${state.formatFilter === "all" ? "active" : ""}" data-fmt="all">All (${trackCount})</button>
-          <button class="chip ${state.formatFilter === "mp3" ? "active" : ""}" data-fmt="mp3">MP3 Playable</button>
+          <button class="chip ${state.formatFilter === "mp3" ? "active" : ""}" data-fmt="mp3">MP3</button>
           <button class="chip ${state.formatFilter === "wma" ? "active" : ""}" data-fmt="wma">WMA</button>
         </div>
         <select class="select-sm" id="sortSelect" aria-label="Sort tracks">
@@ -1505,9 +1505,9 @@
               ? ` · Resume ${formatTime(prog.position)}`
               : "";
             return `
-            <div class="track-row ${isPlaying ? "playing" : ""} ${t.isPlayable ? "" : "wma-row"}" data-track-id="${escapeHtml(t.id)}">
-              <div class="tr-idx" data-play-idx="${idx}" title="${t.isPlayable ? "Play" : "Unavailable in browser"}">
-                ${isPlaying ? "♫" : t.isPlayable ? idx + 1 : "♪"}
+            <div class="track-row ${isPlaying ? "playing" : ""}" data-track-id="${escapeHtml(t.id)}">
+              <div class="tr-idx" data-play-idx="${idx}" title="Play">
+                ${isPlaying ? "♫" : idx + 1}
               </div>
               <div class="tr-main" data-play-idx="${idx}">
                 <div class="tr-title">${escapeHtml(t.title)}</div>
