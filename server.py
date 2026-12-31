@@ -521,16 +521,22 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def get_session_token(self) -> str:
+        auth_hdr = self.headers.get("Authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            tok = auth_hdr[7:].strip()
+            if tok:
+                return tok
         raw_cookie = self.headers.get("Cookie", "")
         if not raw_cookie:
             return ""
-        jar = cookies.SimpleCookie()
-        try:
-            jar.load(raw_cookie)
-        except cookies.CookieError:
-            return ""
-        morsel = jar.get(SESSION_COOKIE)
-        return morsel.value if morsel else ""
+        # Parse manually because Google Identity Services sets a JSON `g_state` cookie
+        # that causes Python 3.9's http.cookies.SimpleCookie to silently stop parsing.
+        prefix = f"{SESSION_COOKIE}="
+        for part in raw_cookie.split(";"):
+            item = part.strip()
+            if item.startswith(prefix):
+                return item[len(prefix):].strip().strip('"')
+        return ""
 
     def get_current_user(self):
         token = self.get_session_token()
@@ -573,7 +579,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
     def require_user(self):
         user = self.get_current_user()
         if not user:
-            self.send_json(401, {"error": "Google Sign-In required to create or manage playlists.", "code": "AUTH_REQUIRED"})
+            self.send_json(401, {"error": "Please sign in with Google to create or manage playlists.", "code": "AUTH_REQUIRED"})
             return None
         return user
 
