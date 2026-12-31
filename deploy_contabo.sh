@@ -2,7 +2,7 @@
 # ============================================================
 # Baytul-Eman — Safe One-Command Deploy Script for Contabo VPS
 # Usage:
-#   ./deploy_contabo.sh                          # uses free HTTPS: 178-212-35-171.sslip.io
+#   ./deploy_contabo.sh                          # uses free HTTPS: baytul-eman.178-212-35-171.sslip.io
 #   ./deploy_contabo.sh yourdomain.com           # uses your custom domain
 # ============================================================
 set -euo pipefail
@@ -11,7 +11,7 @@ SERVER_IP="178.212.35.171"
 SERVER_USER="root"
 REMOTE_DIR="/opt/baytul-eman"
 SERVICE_NAME="baytul-eman"
-DOMAIN="${1:-178-212-35-171.sslip.io}"
+DOMAIN="${1:-baytul-eman.178-212-35-171.sslip.io}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
