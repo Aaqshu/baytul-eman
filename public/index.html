@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baytul-Eman — Life for souls</title>
-  <meta name="description" content="Stream bayans and audio collections from Google Drive with playlists, sleep timer, playback speed, and Google Sign-In." />
+  <meta name="description" content="Baytul-Eman — Life for souls. Listen to bayans and spiritual audio collections with playlists, sleep timer, and playback speed control." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -65,17 +65,12 @@
         </button>
       </nav>
 
-      <nav class="nav-group" aria-label="Quick Folders" id="sidebarFoldersGroup">
-        <div class="nav-label">Drive Folders</div>
+      <nav class="nav-group" aria-label="Collections" id="sidebarFoldersGroup">
+        <div class="nav-label">Topics</div>
         <div id="sidebarFoldersList" class="sidebar-folders"></div>
       </nav>
 
       <div class="sidebar-footer">
-        <button class="nav-item setup-nav-btn" data-view="setup">
-          <span class="status-dot" id="setupStatusDot"></span>
-          <span>Drive Setup</span>
-          <span class="nav-tag" id="setupStatusLabel">Pending</span>
-        </button>
         <button class="btn-create-pl-side" id="btnNewPlaylistSide">
           <span>＋</span> New Playlist
         </button>
@@ -89,16 +84,11 @@
 
         <div class="search-wrap">
           <span class="search-icon">⌕</span>
-          <input type="search" id="searchInput" placeholder="Search bayans, titles, or folders... ( / )" autocomplete="off" />
+          <input type="search" id="searchInput" placeholder="Search bayans, titles, or topics... ( / )" autocomplete="off" />
           <button class="search-clear" id="searchClear" hidden aria-label="Clear search">×</button>
         </div>
 
         <div class="topbar-actions">
-          <button class="pill-btn sync-btn" id="syncBtn" title="Sync all audio from Google Drive">
-            <span class="sync-icon" id="syncIcon">↻</span>
-            <span class="hide-sm">Sync Drive</span>
-          </button>
-
           <div id="authArea" class="auth-area">
             <button class="pill-btn gold-btn" id="openSignInBtn">
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -135,7 +125,7 @@
         </div>
         <div class="player-meta">
           <div class="player-title" id="playerTitle">Select a bayan to play</div>
-          <div class="player-sub" id="playerSub">Google Drive · byans collection</div>
+          <div class="player-sub" id="playerSub">Baytul-Eman · Life for souls</div>
         </div>
         <button class="icon-btn player-fav-btn" id="playerFavBtn" title="Favorite (L)" aria-label="Toggle favorite">♡</button>
         <button class="icon-btn player-pl-btn" id="playerAddPlBtn" title="Add to playlist" aria-label="Add to playlist">＋</button>
@@ -191,7 +181,7 @@
       <div class="np-header">
         <div>
           <div class="np-eyebrow">NOW PLAYING</div>
-          <div class="np-folder" id="npFolder">byans</div>
+          <div class="np-folder" id="npFolder">Baytul-Eman</div>
         </div>
         <button class="icon-btn np-close" id="npCloseBtn" aria-label="Close Now Playing">✕</button>
       </div>
@@ -219,8 +209,7 @@
         <div class="np-actions">
           <button class="pill-btn" id="npFavBtn">♡ Favorite</button>
           <button class="pill-btn" id="npAddPlBtn">＋ Add to Playlist</button>
-          <a class="pill-btn" id="npDownloadLink" href="#" target="_blank" rel="noopener" hidden>↓ Download</a>
-          <a class="pill-btn" id="npDriveLink" href="#" target="_blank" rel="noopener" hidden>↗ Open in Drive</a>
+          <a class="pill-btn" id="npDownloadLink" href="#" hidden>↓ Download</a>
         </div>
       </div>
     </div>

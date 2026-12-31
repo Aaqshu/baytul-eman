@@ -128,22 +128,6 @@
   // ------------------------------------------------------------------ Data Loaders
   async function loadConfig() {
     state.config = await api("/api/config");
-    const hasKey = state.config.hasApiKey;
-    const dot = $("setupStatusDot");
-    const lbl = $("setupStatusLabel");
-    if (hasKey && state.config.syncStatus === "synced") {
-      dot.classList.add("ok");
-      lbl.textContent = "Connected";
-      lbl.classList.add("ok");
-    } else if (hasKey) {
-      dot.classList.add("ok");
-      lbl.textContent = "Sync Ready";
-      lbl.classList.add("ok");
-    } else {
-      dot.classList.remove("ok");
-      lbl.textContent = "Setup";
-      lbl.classList.remove("ok");
-    }
   }
 
   async function loadMe() {
@@ -241,12 +225,12 @@
     openSignInModal(reason);
   }
 
-  function openSignInModal(reason = "create personal playlists and sync your listening progress") {
+  function openSignInModal(reason = "create personal playlists and save your listening progress") {
     const hasClientId = state.config && state.config.hasGoogleClientId;
     if (hasClientId) {
       openModal(`
         <h3>Sign in with Google</h3>
-        <p>Sign in to ${escapeHtml(reason)}. Your profile and playlists are securely saved in SQLite.</p>
+        <p>Sign in to ${escapeHtml(reason)}. Your playlists and favorites stay saved to your account.</p>
         <div class="google-btn-host" id="googleSignInButtonHost"></div>
         <p style="font-size:0.76rem;color:var(--text-dim);text-align:center;margin-bottom:0;">
           Browsing and playing audio does not require login.
@@ -255,24 +239,13 @@
       mountGoogleButton("googleSignInButtonHost");
     } else {
       openModal(`
-        <h3>Enable Google Sign-In</h3>
-        <p>To let listeners sign in with Google and save playlists in SQLite, add your <code>GOOGLE_CLIENT_ID</code> to <code>.env</code> and restart the server.</p>
-        <ol class="step-list" style="margin-bottom:16px;">
-          <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Google Cloud Credentials</a></li>
-          <li>Create an <strong>OAuth 2.0 Client ID</strong> (Web application)</li>
-          <li>Add <code>${escapeHtml(window.location.origin)}</code> to <strong>Authorized JavaScript origins</strong></li>
-          <li>Copy the Client ID into <code>GOOGLE_CLIENT_ID=</code> in <code>.env</code></li>
-        </ol>
+        <h3>Sign In Coming Soon</h3>
+        <p>Google Sign-In for personal playlists is currently being configured. You can browse and listen to all audio freely in the meantime.</p>
         <div class="modal-actions">
-          <button class="pill-btn" id="closeModalTemp">Close</button>
-          <button class="pill-btn gold-btn" id="goToSetupFromModal">Open Drive Setup</button>
+          <button class="pill-btn gold-btn" id="closeModalTemp">Got it</button>
         </div>
       `);
       $("closeModalTemp").onclick = closeModal;
-      $("goToSetupFromModal").onclick = () => {
-        closeModal();
-        navigate("setup");
-      };
     }
   }
 
@@ -343,7 +316,7 @@
           ${state.user.role === "admin" ? `<span class="fmt-pill" style="margin-top:4px;">Library Owner</span>` : ""}
         </div>
       </div>
-      <p style="font-size:0.84rem;">You have <strong>${state.playlists.length}</strong> playlists and <strong>${state.favorites.length}</strong> favorites saved in SQLite.</p>
+      <p style="font-size:0.84rem;">You have <strong>${state.playlists.length}</strong> playlists and <strong>${state.favorites.length}</strong> favorites saved to your account.</p>
       <div class="modal-actions">
         <button class="pill-btn" id="acctCloseBtn">Close</button>
         <button class="pill-btn danger-btn" id="acctLogoutBtn">Sign Out</button>
@@ -514,29 +487,6 @@
     }, "save tracks to your Favorites");
   }
 
-  // ------------------------------------------------------------------ Drive Sync
-  async function triggerDriveSync() {
-    if (!state.config?.hasApiKey) {
-      navigate("setup");
-      toast("Add GOOGLE_DRIVE_API_KEY in .env first to sync all files.", "info");
-      return;
-    }
-    const btn = $("syncBtn");
-    btn.classList.add("spinning");
-    btn.disabled = true;
-    try {
-      const res = await api("/api/drive/sync", { method: "POST" });
-      await Promise.all([loadConfig(), loadLibrary()]);
-      toast(`Synced ${res.mp3Count} MP3 & ${res.wmaCount} WMA files from ${res.folderCount} folders!`, "ok");
-      renderView();
-    } catch (err) {
-      toast(err.message, "err");
-    } finally {
-      btn.classList.remove("spinning");
-      btn.disabled = false;
-    }
-  }
-
   // ------------------------------------------------------------------ Audio Playback Engine
   function playTrack(track, queueList = null) {
     if (!track) return;
@@ -545,11 +495,10 @@
       openModal(`
         <h3>WMA Audio File</h3>
         <p><strong>${escapeHtml(track.title)}</strong> is in <code>.wma</code> format, which web browsers cannot play natively.</p>
-        <p style="font-size:0.83rem;">You can download it directly or open it in Google Drive right now. (Tip: converting <code>.wma</code> files to <code>.mp3</code> lets everyone stream them in-browser.)</p>
+        <p style="font-size:0.83rem;">Download it below to listen in your device's media player.</p>
         <div class="modal-actions">
           <button class="pill-btn" id="wmaClose">Close</button>
-          <a class="pill-btn" href="${escapeHtml(track.webViewLink)}" target="_blank" rel="noopener">↗ Open in Drive</a>
-          <a class="pill-btn gold-btn" href="${escapeHtml(track.downloadUrl)}" target="_blank" rel="noopener">↓ Download WMA</a>
+          <a class="pill-btn gold-btn" href="${escapeHtml(track.downloadUrl)}">↓ Download Audio</a>
         </div>
       `);
       $("wmaClose").onclick = closeModal;
@@ -557,8 +506,7 @@
     }
 
     if (!track.streamUrl) {
-      toast("Add GOOGLE_DRIVE_API_KEY to .env to enable audio streaming.", "err");
-      navigate("setup");
+      toast("This audio track is temporarily unavailable.", "err");
       return;
     }
 
@@ -577,7 +525,7 @@
     audio.playbackRate = parseFloat($("speedSelect").value) || 1;
     audio.play().catch((err) => {
       console.warn("Playback error:", err);
-      toast("Could not start stream. Check Drive API key & folder sharing.", "err");
+      toast("Could not start playback. Please try again.", "err");
     });
 
     // Resume from saved position if > 5s and not at the very end
@@ -603,7 +551,7 @@
     if (!state.currentTrack) {
       const first = state.tracks.find((t) => t.isPlayable);
       if (first) playTrack(first, state.tracks);
-      else toast("No playable MP3 tracks synced yet.", "info");
+      else toast("No playable audio tracks available right now.", "info");
       return;
     }
     if (audio.paused) audio.play().catch(() => {});
@@ -651,20 +599,16 @@
   function updatePlayerUI() {
     const t = state.currentTrack;
     $("playerTitle").textContent = t ? t.title : "Select a bayan to play";
-    $("playerSub").textContent = t ? `${t.folderPath} · ${t.ext.toUpperCase()} · ${formatBytes(t.sizeBytes)}` : "Google Drive · byans collection";
+    $("playerSub").textContent = t ? `${t.collection} · ${t.ext.toUpperCase()} · ${formatBytes(t.sizeBytes)}` : "Baytul-Eman · Life for souls";
     $("npTitle").textContent = t ? t.title : "Select a bayan to play";
-    $("npFolder").textContent = t ? t.folderPath : "byans";
+    $("npFolder").textContent = t ? t.collection : "Baytul-Eman";
     $("npMeta").textContent = t ? `${t.ext.toUpperCase()} · ${formatBytes(t.sizeBytes)}${t.modifiedTime ? ` · ${formatDate(t.modifiedTime)}` : ""}` : "—";
     const dl = $("npDownloadLink");
-    const dr = $("npDriveLink");
     if (t) {
       dl.href = t.downloadUrl;
-      dr.href = t.webViewLink;
       dl.hidden = false;
-      dr.hidden = false;
     } else {
       dl.hidden = true;
-      dr.hidden = true;
     }
     updatePlayerFavUI();
   }
@@ -699,7 +643,7 @@
           <span style="font-size:0.75rem;color:var(--text-dim);width:20px;text-align:center;">${idx === state.queueIndex ? "▶" : idx + 1}</span>
           <div class="queue-item-meta">
             <div class="queue-item-title">${escapeHtml(t.title)}</div>
-            <div class="queue-item-sub">${escapeHtml(t.folderPath)}</div>
+            <div class="queue-item-sub">${escapeHtml(t.collection)}</div>
           </div>
           <button class="icon-btn" data-q-remove="${idx}" title="Remove from queue" style="width:26px;height:26px;font-size:0.8rem;">×</button>
         </div>
@@ -730,7 +674,7 @@
     if (!("mediaSession" in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
-      artist: track.folderPath,
+      artist: track.collection,
       album: "Baytul-Eman",
     });
     navigator.mediaSession.setActionHandler("play", () => audio.play());
@@ -814,7 +758,7 @@
     }
   }
 
-  // Smooth audio-reactive visualizer (zero CORS errors on direct Drive streams)
+  // Smooth audio-reactive visualizer (zero CORS errors on streamed audio)
   let vizRaf = null;
   function startVisualizer() {
     const canvas = $("visualizerCanvas");
@@ -890,12 +834,12 @@
 
     if (state.search) {
       const q = state.search.toLowerCase();
-      out = out.filter((t) => `${t.title} ${t.name} ${t.folderPath}`.toLowerCase().includes(q));
+      out = out.filter((t) => `${t.title} ${t.name} ${t.collection}`.toLowerCase().includes(q));
     }
 
     if (state.sortBy === "newest") out.sort((a, b) => (b.modifiedTime || "").localeCompare(a.modifiedTime || ""));
     else if (state.sortBy === "size") out.sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0));
-    else if (state.sortBy === "folder") out.sort((a, b) => `${a.folderPath} ${a.title}`.localeCompare(`${b.folderPath} ${b.title}`));
+    else if (state.sortBy === "folder") out.sort((a, b) => `${a.collection} ${a.title}`.localeCompare(`${b.collection} ${b.title}`));
     else out.sort((a, b) => a.title.localeCompare(b.title));
 
     return out;
@@ -941,7 +885,7 @@
     list.innerHTML = folders
       .map(
         (f) => `
-        <button class="folder-link ${f.depth > 1 ? "nested" : ""} ${state.view === "folder" && state.activeFolderId === f.id ? "active" : ""}" data-folder-id="${escapeHtml(f.id)}" title="${escapeHtml(f.path)}">
+        <button class="folder-link ${f.depth > 1 ? "nested" : ""} ${state.view === "folder" && state.activeFolderId === f.id ? "active" : ""}" data-folder-id="${escapeHtml(f.id)}" title="${escapeHtml(f.name)}">
           <span>${f.depth > 1 ? "↳" : "◈"}</span>
           <span class="fl-name">${escapeHtml(f.name)}</span>
           <span style="font-size:0.68rem;color:var(--text-dim);">${f.totalCount || ""}</span>
@@ -964,7 +908,7 @@
         renderDiscover();
         break;
       case "library":
-        renderTrackCollectionView("All Audio", "Every audio file synced from your Google Drive byans folder", filterTracks(state.tracks), true);
+        renderTrackCollectionView("All Audio", "Browse and listen to the complete Baytul-Eman collection", filterTracks(state.tracks), true);
         break;
       case "collections":
         renderCollections();
@@ -974,8 +918,8 @@
         const ids = folder ? getDescendantFolderIds(folder.id) : new Set();
         const tracks = filterTracks(state.tracks.filter((t) => ids.has(t.folderId)));
         renderTrackCollectionView(
-          folder ? folder.name : "Folder",
-          folder ? folder.path : "",
+          folder ? folder.name : "Collection",
+          "Audio Collection",
           tracks,
           true,
           folder
@@ -994,48 +938,16 @@
       case "recent":
         renderRecent();
         break;
-      case "setup":
-        renderSetup();
-        break;
       default:
         renderDiscover();
     }
   }
 
   function renderSetupBanner() {
-    if (state.config?.hasApiKey && state.config?.syncStatus === "synced") return "";
-    if (state.config?.hasApiKey) {
-      return `
-        <div class="banner">
-          <div class="banner-info">
-            <span class="banner-icon">↻</span>
-            <div>
-              <h4>API Key Connected — Ready to Sync All 151 Audio Files!</h4>
-              <p>Click <strong>Sync Drive</strong> to pull all 130 MP3 and 21 WMA records from your <strong>byans</strong> folder into SQLite.</p>
-            </div>
-          </div>
-          <button class="pill-btn emerald-btn" data-action="sync">Sync Now</button>
-        </div>
-      `;
-    }
-    return `
-      <div class="banner">
-        <div class="banner-info">
-          <span class="banner-icon">⚡</span>
-          <div>
-            <h4>Connect Your Google Drive API Key to Stream All 130+ MP3s</h4>
-            <p>Your <strong>byans</strong> folder (7 subfolders) is already linked! Add your free <code>GOOGLE_DRIVE_API_KEY</code> in <code>.env</code> and click Sync to load every track.</p>
-          </div>
-        </div>
-        <button class="pill-btn gold-btn" data-action="go-setup">Open Setup Guide</button>
-      </div>
-    `;
+    return "";
   }
 
-  function bindBannerActions() {
-    viewRoot.querySelectorAll("[data-action='sync']").forEach((b) => (b.onclick = triggerDriveSync));
-    viewRoot.querySelectorAll("[data-action='go-setup']").forEach((b) => (b.onclick = () => navigate("setup")));
-  }
+  function bindBannerActions() {}
 
   function renderCollectionCards(folders) {
     const palettes = ["", "emerald", "teal"];
@@ -1049,10 +961,10 @@
             <div class="col-icon ${palettes[i % palettes.length]}">${icons[i % icons.length]}</div>
             <div>
               <div class="col-title">${escapeHtml(f.name)}</div>
-              <div class="col-path">${escapeHtml(f.depth > 1 ? f.path : "Google Drive Collection")}</div>
+              <div class="col-path">Audio Collection</div>
             </div>
             <div class="col-foot">
-              <span>${f.totalCount ? `${f.totalCount} audio file${f.totalCount === 1 ? "" : "s"}` : "Sync to list tracks"}</span>
+              <span>${f.totalCount || 0} audio file${f.totalCount === 1 ? "" : "s"}</span>
               <button class="col-play" data-play-folder="${escapeHtml(f.id)}" title="Play collection">▶</button>
             </div>
           </div>
@@ -1077,7 +989,7 @@
         const list = state.tracks.filter((t) => ids.has(t.folderId) && t.isPlayable);
         if (list.length) playTrack(list[0], list);
         else {
-          toast("Sync Google Drive first to load tracks in this folder.", "info");
+          toast("No playable tracks in this collection.", "info");
           navigate("folder", { folderId: btn.dataset.playFolder });
         }
       });
@@ -1093,20 +1005,19 @@
       <section class="hero">
         <div class="hero-inner">
           <div class="hero-copy">
-            <div class="eyebrow">✦ Google Drive Library · byans</div>
+            <div class="eyebrow">✦ Spiritual Audio Library</div>
             <h1>Baytul-Eman</h1>
             <div class="hero-tagline">Life for souls</div>
-            <p>Stream spiritual bayans and reflections straight from Google Drive. Effortless playback with sleep timer, speed control, and Google Sign-In playlists saved in SQLite.</p>
+            <p>Listen to timeless bayans, reminders, and reflections. Effortless playback with sleep timer, speed control, and personal playlists.</p>
             <div class="hero-btns">
               <button class="pill-btn gold-btn" id="heroPlayBtn">▶ Start Listening</button>
               <button class="pill-btn" id="heroCreatePlBtn">＋ Create Playlist</button>
-              <a class="pill-btn" href="${escapeHtml(state.config?.driveFolderUrl || "#")}" target="_blank" rel="noopener">↗ Open Drive Folder</a>
             </div>
           </div>
           <div class="hero-stats">
             <div class="stat-tile">
               <div class="stat-num">${counts.tracks || state.tracks.length}</div>
-              <div class="stat-lbl">Synced Audio</div>
+              <div class="stat-lbl">Total Audio</div>
             </div>
             <div class="stat-tile">
               <div class="stat-num">${counts.playable || 0}</div>
@@ -1124,34 +1035,30 @@
         </div>
       </section>
 
-      ${renderSetupBanner()}
-
       <div class="section-head">
         <div>
           <h2>Collections</h2>
-          <div class="sub">Folders inside <strong>byans</strong> on Google Drive</div>
+          <div class="sub">Curated topics and series</div>
         </div>
-        <button class="text-btn" id="seeAllCols">View All Folders →</button>
+        <button class="text-btn" id="seeAllCols">View All Collections →</button>
       </div>
       ${renderCollectionCards(topFolders)}
 
       <div class="section-head">
         <div>
           <h2>Quick Play</h2>
-          <div class="sub">${featured.length > 1 ? "Highlights from your synced library" : "Pre-linked root audio — click Sync Drive to load all 130+ MP3s"}</div>
+          <div class="sub">Highlights from the Baytul-Eman library</div>
         </div>
         <button class="text-btn" id="seeAllTracks">Browse All Audio →</button>
       </div>
       ${renderTrackList(featured)}
     `;
 
-    bindBannerActions();
     bindCollectionCards();
     bindTrackRows(featured);
     $("heroPlayBtn").onclick = () => {
       const first = state.tracks.find((t) => t.isPlayable);
       if (first) playTrack(first, state.tracks);
-      else navigate("setup");
     };
     $("heroCreatePlBtn").onclick = () => openCreatePlaylistModal();
     $("seeAllCols").onclick = () => navigate("collections");
@@ -1164,14 +1071,11 @@
       <div class="section-head" style="margin-top:0;">
         <div>
           <h2>All Collections</h2>
-          <div class="sub">${folders.length} folders discovered inside <strong>byans</strong></div>
+          <div class="sub">${folders.length} audio collections available</div>
         </div>
-        <button class="pill-btn" data-action="sync">↻ Refresh from Drive</button>
       </div>
-      ${renderSetupBanner()}
       ${renderCollectionCards(folders)}
     `;
-    bindBannerActions();
     bindCollectionCards();
   }
 
@@ -1185,7 +1089,7 @@
         </div>
         <select class="select-sm" id="sortSelect" aria-label="Sort tracks">
           <option value="name" ${state.sortBy === "name" ? "selected" : ""}>Sort: Title (A–Z)</option>
-          <option value="folder" ${state.sortBy === "folder" ? "selected" : ""}>Sort: Folder</option>
+          <option value="folder" ${state.sortBy === "folder" ? "selected" : ""}>Sort: Collection</option>
           <option value="newest" ${state.sortBy === "newest" ? "selected" : ""}>Sort: Newest</option>
           <option value="size" ${state.sortBy === "size" ? "selected" : ""}>Sort: Size</option>
         </select>
@@ -1215,8 +1119,7 @@
         <div class="empty-state">
           <div class="empty-icon">♫</div>
           <h3>No tracks found</h3>
-          <p>${state.config?.hasApiKey ? "Try clearing your search or clicking Sync Drive to fetch all files." : "Connect your Google Drive API Key in Drive Setup to sync and stream all 130+ MP3 files."}</p>
-          <button class="pill-btn gold-btn" data-action="${state.config?.hasApiKey ? "sync" : "go-setup"}">${state.config?.hasApiKey ? "↻ Sync Drive" : "Open Setup Guide"}</button>
+          <p>Try clearing your search or switching the format filter.</p>
         </div>
       `;
     }
@@ -1246,7 +1149,7 @@
                 <div class="tr-title">${escapeHtml(t.title)}</div>
                 <div class="tr-sub">${escapeHtml(t.name)}${resumeTag}</div>
               </div>
-              <div class="tr-folder" title="${escapeHtml(t.folderPath)}">${escapeHtml(t.folderPath.split(" / ").pop())}</div>
+              <div class="tr-folder" title="${escapeHtml(t.collection)}">${escapeHtml(t.collection)}</div>
               <div><span class="fmt-pill ${t.isPlayable ? "" : "wma"}">${escapeHtml(t.ext)}</span></div>
               <div class="tr-size">${formatBytes(t.sizeBytes)}</div>
               <div class="tr-actions">
@@ -1305,10 +1208,8 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${playable.length ? `<button class="pill-btn gold-btn" id="colPlayAllBtn">▶ Play All (${playable.length})</button>` : ""}
-          ${folder ? `<a class="pill-btn" href="https://drive.google.com/drive/folders/${escapeHtml(folder.id)}" target="_blank" rel="noopener">↗ Open in Drive</a>` : ""}
         </div>
       </div>
-      ${renderSetupBanner()}
       ${subfolders.length ? `<div style="margin-bottom:20px;">${renderCollectionCards(subfolders)}</div>` : ""}
       ${showToolbar ? renderTrackToolbar(tracks.length) : ""}
       ${renderTrackList(tracks)}
@@ -1337,7 +1238,7 @@
     if (!state.user) {
       renderAuthGate(
         "Sign in to Create Playlists",
-        "Log in with your Google account to create custom playlists, save favorites, and keep everything synced in SQLite."
+        "Log in with your Google account to create custom playlists, save favorites, and resume listening across sessions."
       );
       return;
     }
@@ -1345,7 +1246,7 @@
       <div class="section-head" style="margin-top:0;">
         <div>
           <h2>My Playlists</h2>
-          <div class="sub">Saved privately in SQLite for ${escapeHtml(state.user.email)}</div>
+          <div class="sub">Saved for ${escapeHtml(state.user.email)}</div>
         </div>
         <button class="pill-btn gold-btn" id="createPlPageBtn">＋ New Playlist</button>
       </div>
@@ -1506,112 +1407,6 @@
     renderTrackCollectionView("Recently Played", "Resume right where you left off", filterTracks(state.recent), false);
   }
 
-  function renderSetup() {
-    const cfg = state.config || {};
-    const counts = cfg.counts || {};
-    const origin = window.location.origin;
-    const envSnippet = `GOOGLE_DRIVE_FOLDER_ID=${cfg.driveFolderId || "1h8mV4z1P4g6dpgitqcvyN5pS9NZGwT2o"}
-GOOGLE_DRIVE_API_KEY=PASTE_YOUR_API_KEY_HERE
-GOOGLE_CLIENT_ID=PASTE_YOUR_OAUTH_CLIENT_ID_HERE
-STREAM_MODE=${cfg.streamMode || "proxy"}`;
-    const archives = cfg.archives || [];
-
-    viewRoot.innerHTML = `
-      <div class="section-head" style="margin-top:0;">
-        <div>
-          <h2>Google Drive &amp; Sign-In Setup</h2>
-          <div class="sub">Your <strong>byans</strong> folder is already linked and publicly shared. Complete the two keys below to unlock everything.</div>
-        </div>
-        <button class="pill-btn emerald-btn" data-action="sync">↻ Sync All Files Now</button>
-      </div>
-
-      <div class="setup-grid">
-        <div class="setup-card">
-          <h3>Connection Status</h3>
-          <div class="check-list">
-            <div class="check-item">
-              <span class="check-badge ok">✓</span>
-              <div><strong>Drive Folder Linked:</strong> <code>${escapeHtml(cfg.rootName || "byans")}</code><br><span style="color:var(--text-dim);font-size:0.76rem;">ID: ${escapeHtml(cfg.driveFolderId)}</span></div>
-            </div>
-            <div class="check-item">
-              <span class="check-badge ${cfg.hasApiKey ? "ok" : ""}">${cfg.hasApiKey ? "✓" : "!"}</span>
-              <div><strong>Google Drive API Key:</strong> ${cfg.hasApiKey ? "Configured ✓" : "Missing — add <code>GOOGLE_DRIVE_API_KEY</code> to <code>.env</code>"}</div>
-            </div>
-            <div class="check-item">
-              <span class="check-badge ${cfg.hasGoogleClientId ? "ok" : ""}">${cfg.hasGoogleClientId ? "✓" : "!"}</span>
-              <div><strong>Google Sign-In Client ID:</strong> ${cfg.hasGoogleClientId ? "Configured ✓" : "Missing — add <code>GOOGLE_CLIENT_ID</code> to <code>.env</code>"}</div>
-            </div>
-            <div class="check-item">
-              <span class="check-badge ok">✓</span>
-              <div><strong>SQLite Database:</strong> Active (${counts.users || 0} users · ${counts.playlists || 0} playlists · ${counts.tracks || 0} tracks)</div>
-            </div>
-            <div class="check-item">
-              <span class="check-badge ${cfg.lastSync ? "ok" : ""}">${cfg.lastSync ? "✓" : "…"}</span>
-              <div><strong>Last Sync:</strong> ${cfg.lastSync ? escapeHtml(formatDate(cfg.lastSync)) : "Not synced yet (showing pre-seeded folders)"}</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="setup-card">
-          <h3>Your <code>.env</code> Configuration</h3>
-          <p style="font-size:0.82rem;color:var(--text-muted);margin:0 0 10px;">Paste your keys into <code>.env</code> inside the project folder, then restart <code>python3 server.py</code>.</p>
-          <div class="code-box" id="envCodeBox">${escapeHtml(envSnippet)}</div>
-          <div style="margin-top:10px;display:flex;gap:8px;">
-            <button class="pill-btn gold-btn" id="copyEnvBtn">Copy .env Template</button>
-            <a class="pill-btn" href="${escapeHtml(cfg.driveFolderUrl || "#")}" target="_blank" rel="noopener">↗ Open Drive</a>
-          </div>
-        </div>
-      </div>
-
-      <div class="setup-grid">
-        <div class="setup-card">
-          <h3>Step 1: Get <code>GOOGLE_DRIVE_API_KEY</code> (2 min)</h3>
-          <ol class="step-list">
-            <li>Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a> while signed into <strong>aaquibdata@gmail.com</strong> and click <strong>Enable</strong>.</li>
-            <li>Go to <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Credentials</a> → <strong>Create Credentials → API key</strong>.</li>
-            <li>Copy the key and restrict it to <strong>Google Drive API</strong> only.</li>
-            <li>Paste it into <code>GOOGLE_DRIVE_API_KEY=</code> in <code>.env</code>, restart the server, and click <strong>Sync All Files Now</strong>.</li>
-          </ol>
-        </div>
-
-        <div class="setup-card">
-          <h3>Step 2: Get <code>GOOGLE_CLIENT_ID</code> for Playlists (2 min)</h3>
-          <ol class="step-list">
-            <li>In Google Cloud Console, open <strong>OAuth consent screen</strong> → choose <strong>External</strong> → fill App name &amp; email (<code>aaquibdata@gmail.com</code>).</li>
-            <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Credentials</a> → <strong>Create Credentials → OAuth client ID</strong> → <strong>Web application</strong>.</li>
-            <li>Under <strong>Authorized JavaScript origins</strong>, add:<br><code>${escapeHtml(origin)}</code></li>
-            <li>Paste the Client ID into <code>GOOGLE_CLIENT_ID=</code> in <code>.env</code> and restart.</li>
-          </ol>
-        </div>
-      </div>
-
-      ${
-        archives.length
-          ? `<div class="setup-card">
-              <h3>Archive Downloads (.zip)</h3>
-              ${archives
-                .map(
-                  (a) => `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-                    <span>${escapeHtml(a.name)} <span style="color:var(--text-dim);font-size:0.8rem;">(${formatBytes(a.sizeBytes)})</span></span>
-                    <a class="pill-btn" href="${escapeHtml(a.webViewLink)}" target="_blank" rel="noopener">↗ Open</a>
-                  </div>`
-                )
-                .join("")}
-            </div>`
-          : ""
-      }
-    `;
-    bindBannerActions();
-    $("copyEnvBtn").onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(envSnippet);
-        toast("Copied .env template to clipboard!", "ok");
-      } catch (_) {
-        toast("Select and copy the snippet manually.", "info");
-      }
-    };
-  }
-
   // ------------------------------------------------------------------ Mobile Sidebar
   function closeMobileSidebar() {
     $("sidebar").classList.remove("open");
@@ -1631,7 +1426,6 @@ STREAM_MODE=${cfg.streamMode || "proxy"}`;
       btn.onclick = () => navigate(btn.dataset.view);
     });
     $("btnNewPlaylistSide").onclick = () => openCreatePlaylistModal();
-    $("syncBtn").onclick = triggerDriveSync;
 
     // Search
     const searchInput = $("searchInput");

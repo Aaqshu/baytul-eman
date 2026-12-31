@@ -455,6 +455,13 @@ def verify_google_id_token(id_token: str) -> dict:
     }
 
 
+def collection_display_name(folder_path: str) -> str:
+    leaf = (folder_path or "").split(" / ")[-1].strip()
+    if not leaf or leaf.lower() == "byans":
+        return "Baytul-Eman"
+    return leaf
+
+
 def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> dict:
     tid = row["id"]
     ext = row["ext"]
@@ -465,13 +472,13 @@ def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> d
             stream_url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(tid)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
         else:
             stream_url = f"/api/stream/{urllib.parse.quote(tid)}"
-    download_url = f"https://drive.google.com/uc?export=download&id={urllib.parse.quote(tid)}"
+    download_url = f"/api/download/{urllib.parse.quote(tid)}"
     item = {
         "id": tid,
         "name": row["name"],
         "title": row["title"],
         "folderId": row["folder_id"],
-        "folderPath": row["folder_path"],
+        "collection": collection_display_name(row["folder_path"]),
         "mimeType": row["mime_type"] or "",
         "ext": ext,
         "sizeBytes": row["size_bytes"] or 0,
@@ -479,7 +486,6 @@ def serialize_track(row: sqlite3.Row, favorite_ids=None, progress_map=None) -> d
         "isPlayable": is_playable,
         "streamUrl": stream_url,
         "downloadUrl": download_url,
-        "webViewLink": row["web_view_link"] or f"https://drive.google.com/file/d/{tid}/view",
         "isFavorite": tid in favorite_ids if favorite_ids is not None else False,
     }
     if progress_map and tid in progress_map:
@@ -596,7 +602,10 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             self.handle_get_recent()
         elif path.startswith("/api/stream/"):
             file_id = urllib.parse.unquote(path[len("/api/stream/"):])
-            self.handle_stream_proxy(file_id)
+            self.handle_stream_proxy(file_id, as_download=False)
+        elif path.startswith("/api/download/"):
+            file_id = urllib.parse.unquote(path[len("/api/download/"):])
+            self.handle_stream_proxy(file_id, as_download=True)
         elif path.startswith("/api/"):
             self.send_json(404, {"error": "API endpoint not found."})
         else:
@@ -684,17 +693,11 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             200,
             {
                 "appName": "Baytul-Eman",
-                "driveFolderId": DRIVE_FOLDER_ID,
-                "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
+                "tagline": "Life for souls",
                 "hasApiKey": bool(DRIVE_API_KEY),
                 "hasGoogleClientId": bool(GOOGLE_CLIENT_ID),
                 "googleClientId": GOOGLE_CLIENT_ID,
                 "streamMode": STREAM_MODE,
-                "syncStatus": meta.get("sync_status", "not_synced"),
-                "lastSync": meta.get("last_sync", ""),
-                "rootName": meta.get("root_name", "byans"),
-                "isLocalhost": is_local_request(self),
-                "archives": archives,
                 "counts": {
                     "folders": folder_total,
                     "tracks": track_total,
@@ -745,7 +748,6 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                         "id": f["id"],
                         "name": f["name"],
                         "parentId": f["parent_id"],
-                        "path": f["path"],
                         "depth": f["depth"],
                         "directCount": direct_counts.get(f["id"], 0),
                         "totalCount": sum(direct_counts.get(d, 0) for d in desc),
@@ -790,7 +792,7 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             elif sort == "size":
                 filtered.sort(key=lambda x: x["sizeBytes"], reverse=True)
             elif sort == "folder":
-                filtered.sort(key=lambda x: (x["folderPath"].lower(), x["title"].lower()))
+                filtered.sort(key=lambda x: (x["collection"].lower(), x["title"].lower()))
             else:
                 filtered.sort(key=lambda x: x["title"].lower())
 
@@ -802,18 +804,28 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         result = sync_google_drive()
         self.send_json(200, result)
 
-    def handle_stream_proxy(self, file_id: str) -> None:
+    def handle_stream_proxy(self, file_id: str, as_download: bool = False) -> None:
         if not DRIVE_API_KEY:
-            self.send_json(400, {"error": "GOOGLE_DRIVE_API_KEY is not configured."})
+            self.send_json(503, {"error": "Audio service is temporarily unavailable."})
             return
         if not re.match(r"^[A-Za-z0-9_-]{10,}$", file_id):
-            self.send_json(400, {"error": "Invalid Drive file ID."})
+            self.send_json(400, {"error": "Invalid audio track ID."})
             return
 
+        download_name = ""
+        if as_download:
+            conn = get_db()
+            try:
+                row = conn.execute("SELECT name FROM tracks WHERE id = ?", (file_id,)).fetchone()
+                if row and row["name"]:
+                    download_name = re.sub(r'[^\w.\- ()]+', "_", row["name"]).strip()
+            finally:
+                conn.close()
+
         url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
-        headers = {"User-Agent": "BaytulemanAudio/1.0"}
+        headers = {"User-Agent": "BaytulEman/1.0"}
         range_hdr = self.headers.get("Range")
-        if range_hdr:
+        if range_hdr and not as_download:
             headers["Range"] = range_hdr
 
         req = urllib.request.Request(url, headers=headers)
@@ -821,16 +833,18 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         try:
             upstream = urllib.request.urlopen(req, timeout=30, context=ctx)
         except urllib.error.HTTPError as e:
-            self.send_json(e.code, {"error": f"Drive stream failed ({e.code}). Ensure API key is valid and folder is shared."})
+            self.send_json(e.code, {"error": "Unable to load audio right now. Please try again."})
             return
-        except Exception as e:
-            self.send_json(502, {"error": f"Unable to connect to Google Drive: {e}"})
+        except Exception:
+            self.send_json(502, {"error": "Unable to reach audio service right now. Please try again."})
             return
 
         try:
             self.send_response(upstream.status)
             ct = upstream.headers.get("Content-Type", "audio/mpeg")
-            self.send_header("Content-Type", ct)
+            self.send_header("Content-Type", "application/octet-stream" if as_download else ct)
+            if as_download and download_name:
+                self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "public, max-age=3600")
             for hdr in ("Content-Length", "Content-Range"):
