@@ -86,7 +86,7 @@ tar -czf - \
   --exclude='data/baytuleman.db-shm' \
   --exclude='data/*.db' \
   --exclude='.env' \
-  server.py public render.yaml README.md .env.example \
+  server.py public whatsapp-status-studio render.yaml README.md .env.example \
   | ssh "${SSH_OPTS[@]}" "${SERVER_USER}@${SERVER_IP}" "tar -xzf - -C '${REMOTE_DIR}'"
 
 echo "Uploading .env securely (chmod 600)..."

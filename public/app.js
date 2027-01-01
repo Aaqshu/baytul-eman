@@ -1861,6 +1861,18 @@
     };
     $("npFavBtn").onclick = () => toggleFavorite(state.currentTrack);
     $("npAddPlBtn").onclick = () => openAddToPlaylistModal(state.currentTrack);
+    const openStatusStudio = () => {
+      if (state.currentTrack && state.currentTrack.id) {
+        const t = Math.max(0, Math.floor(audio.currentTime || 0));
+        window.location.href = `/status-studio/?trackId=${encodeURIComponent(state.currentTrack.id)}&t=${t}`;
+      } else {
+        window.location.href = "/status-studio/";
+      }
+    };
+    const scBtn = $("statusClipBtn");
+    if (scBtn) scBtn.onclick = openStatusStudio;
+    const npScBtn = $("npStatusClipBtn");
+    if (npScBtn) npScBtn.onclick = openStatusStudio;
 
     // Queue Drawer
     $("queueBtn").onclick = () => $("queueDrawer").classList.toggle("open");

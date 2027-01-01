@@ -4,6 +4,7 @@
 
 # SQLite database & local runtime data
 data/
+whatsapp-status-studio/data/
 *.db
 *.db-wal
 *.db-shm

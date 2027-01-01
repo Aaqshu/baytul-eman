@@ -70,6 +70,9 @@
         <button class="nav-item" data-view="upload">
           <span class="nav-icon">↑</span><span>Upload Audio</span>
         </button>
+        <a class="nav-item" href="/status-studio/" id="navStatusStudioLink">
+          <span class="nav-icon">✂</span><span>Status Studio</span>
+        </a>
       </nav>
 
       <nav class="nav-group" aria-label="Collections" id="sidebarFoldersGroup">
@@ -175,6 +178,7 @@
           <option value="1.75">1.75×</option>
           <option value="2">2×</option>
         </select>
+        <button class="icon-btn ctrl-sm" id="statusClipBtn" title="Cut WhatsApp Status from current track" aria-label="Open Status Studio">✂</button>
         <button class="icon-btn ctrl-sm" id="sleepTimerBtn" title="Sleep timer" aria-label="Set sleep timer">☾</button>
         <button class="icon-btn ctrl-sm" id="queueBtn" title="Queue" aria-label="Toggle queue">☰</button>
         <button class="icon-btn ctrl-sm" id="expandBtn" title="Now Playing & Visualizer" aria-label="Expand player">⤢</button>
@@ -221,6 +225,7 @@
         <div class="np-actions">
           <button class="pill-btn" id="npFavBtn">♡ Favorite</button>
           <button class="pill-btn" id="npAddPlBtn">＋ Add to Playlist</button>
+          <button class="pill-btn emerald-btn" id="npStatusClipBtn">✂ Create Status Clip</button>
         </div>
       </div>
     </div>

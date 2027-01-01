@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatsApp Status Studio — Baytul-Eman</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/status-studio/studio.css" />
+</head>
+<body>
+  <div class="bg-glow g1"></div>
+  <div class="bg-glow g2"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">✂</div>
+      <div>
+        <div class="brand-title">WhatsApp Status Studio</div>
+        <div class="brand-sub">Trim MP3 or Video &amp; Share Instantly</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a class="pill-btn" id="backHomeBtn" href="/" hidden>← Back to Baytul-Eman</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Source Selection -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>1. Choose Audio or Video</h2>
+        <span class="chip-info" id="engineStatus">Checking ffmpeg…</span>
+      </div>
+
+      <div class="source-tabs">
+        <button class="src-tab active" data-src-tab="upload">↑ Upload Audio / Video</button>
+        <button class="src-tab" data-src-tab="library" id="tabLibraryBtn" hidden>♫ From Playing / Library</button>
+        <button class="src-tab" data-src-tab="url">↗ Direct Media URL</button>
+      </div>
+
+      <div id="srcPaneUpload" class="src-pane">
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.wma,.mp4,.mov,.webm,.mkv" hidden />
+          <div class="dz-icon">♫ / ▶</div>
+          <div class="dz-title" id="dzTitle">Drop any MP3, Audio, or Video file here</div>
+          <div class="dz-sub">Supports MP3, M4A, WAV, OGG, WMA, MP4, MOV, WEBM, MKV · Up to 200 MB</div>
+        </div>
+        <div id="uploadProgWrap" hidden class="prog-wrap">
+          <div class="prog-row"><span>Loading source…</span><span id="uploadProgPct">0%</span></div>
+          <div class="prog-bar"><div class="prog-fill" id="uploadProgFill"></div></div>
+        </div>
+      </div>
+
+      <div id="srcPaneLibrary" class="src-pane" hidden>
+        <div class="field-row">
+          <div class="field" style="flex:1;">
+            <label for="librarySelect">Select Baytul-Eman Track</label>
+            <select id="librarySelect" class="input"></select>
+          </div>
+          <button class="pill-btn gold-btn" id="loadLibTrackBtn" style="align-self:flex-end;">Load Track</button>
+        </div>
+      </div>
+
+      <div id="srcPaneUrl" class="src-pane" hidden>
+        <div class="field-row">
+          <div class="field" style="flex:1;">
+            <label for="urlInput">Audio or Video URL</label>
+            <input id="urlInput" type="url" class="input" placeholder="https://example.com/audio.mp3 or video.mp4" />
+          </div>
+          <button class="pill-btn gold-btn" id="loadUrlBtn" style="align-self:flex-end;">Load URL</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Preview & Precision Trimmer -->
+    <section class="panel" id="trimmerPanel" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>2. Cut Exact Part</h2>
+          <div class="sub" id="loadedName">—</div>
+        </div>
+        <span class="duration-pill" id="selectedDurBadge">30.0s selected</span>
+      </div>
+
+      <div class="preview-box">
+        <video id="videoPreview" controls playsinline hidden></video>
+        <audio id="audioPreview" controls hidden></audio>
+      </div>
+
+      <!-- Dual-handle timeline -->
+      <div class="timeline-wrap">
+        <div class="timeline-track" id="timelineTrack">
+          <div class="timeline-range" id="timelineRange"></div>
+        </div>
+        <div class="range-sliders">
+          <input type="range" id="startSlider" min="0" max="100" step="0.1" value="0" aria-label="Start time" />
+          <input type="range" id="endSlider" min="0" max="100" step="0.1" value="30" aria-label="End time" />
+        </div>
+        <div class="timeline-ticks">
+          <span id="tickStart">0:00</span>
+          <span id="tickTotal">0:00</span>
+        </div>
+      </div>
+
+      <div class="trim-controls">
+        <div class="field compact">
+          <label for="startInput">Start (MM:SS)</label>
+          <input id="startInput" class="input" value="0:00" />
+        </div>
+        <div class="field compact">
+          <label for="endInput">End (MM:SS)</label>
+          <input id="endInput" class="input" value="0:30" />
+        </div>
+        <button class="pill-btn" id="setStartNowBtn">Set Start = Now</button>
+        <button class="pill-btn" id="setEndNowBtn">Set End = Now</button>
+        <button class="pill-btn emerald-btn" id="previewLoopBtn">▶ Preview Selection</button>
+      </div>
+
+      <div class="preset-row">
+        <span class="preset-lbl">Quick Length:</span>
+        <button class="chip" data-len="15">15s</button>
+        <button class="chip active" data-len="30">30s Status</button>
+        <button class="chip" data-len="45">45s</button>
+        <button class="chip" data-len="60">60s</button>
+        <button class="chip" data-len="90">90s</button>
+      </div>
+    </section>
+
+    <!-- Export Format & WhatsApp Share -->
+    <section class="panel" id="exportPanel" hidden>
+      <div class="panel-head">
+        <h2>3. Status Format &amp; WhatsApp Share</h2>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="modeSelect">Output Format</label>
+          <select id="modeSelect" class="input">
+            <option value="status_video" selected>WhatsApp Status Video (9:16 Vertical MP4 + Waveform)</option>
+            <option value="video_clip">Trimmed Video Clip (MP4, Original Aspect)</option>
+            <option value="audio_mp3">Audio Clip Only (MP3)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="titleInput">Status Title</label>
+          <input id="titleInput" class="input" maxlength="90" placeholder="e.g., Beautiful Reminder" value="Baytul-Eman" />
+        </div>
+        <div class="field">
+          <label for="subtitleInput">Subtitle / Watermark</label>
+          <input id="subtitleInput" class="input" maxlength="80" value="Life for souls" />
+        </div>
+        <div class="field checkbox-field">
+          <label><input type="checkbox" id="fadeCheck" checked /> Smooth fade-in &amp; fade-out (1s)</label>
+        </div>
+      </div>
+
+      <div class="wa-box">
+        <div class="wa-title">Share to WhatsApp by Any Mobile Number</div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="mobileInput">WhatsApp Number (with country code)</label>
+            <input id="mobileInput" class="input" placeholder="e.g., +91 98765 43210" inputmode="tel" />
+          </div>
+          <div class="field">
+            <label for="captionInput">Message / Caption (optional)</label>
+            <input id="captionInput" class="input" maxlength="200" placeholder="Assalamu Alaikum! Listen to this reminder..." />
+          </div>
+        </div>
+      </div>
+
+      <div class="export-actions">
+        <button class="pill-btn gold-btn big-btn" id="cutBtn">✂ Cut &amp; Create Status Clip</button>
+        <span class="sub" id="cutStatusText"></span>
+      </div>
+    </section>
+
+    <!-- Generated Clip Result -->
+    <section class="panel result-panel" id="resultPanel" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Ready to Share!</h2>
+          <div class="sub" id="resultMeta">—</div>
+        </div>
+      </div>
+
+      <div class="result-media" id="resultMedia"></div>
+
+      <div class="result-actions">
+        <a class="pill-btn wa-btn" id="waShareBtn" href="#" target="_blank" rel="noopener">WhatsApp Share to Number</a>
+        <button class="pill-btn emerald-btn" id="nativeShareBtn" hidden>Share File Directly</button>
+        <a class="pill-btn" id="saveClipBtn" href="#" download>Save Clip</a>
+        <button class="pill-btn" id="copyLinkBtn">Copy Link</button>
+      </div>
+    </section>
+
+    <!-- Recent Clips -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Recent Clips (Auto-cleaned after 24h)</h2>
+        <button class="text-btn" id="refreshClipsBtn">↻ Refresh</button>
+      </div>
+      <div id="recentClipsList" class="clips-list"></div>
+    </section>
+  </main>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="/status-studio/studio.js"></script>
+</body>
+</html>

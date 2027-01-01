@@ -36,6 +36,19 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
+STATUS_STUDIO_DIR = BASE_DIR / "whatsapp-status-studio"
+if str(STATUS_STUDIO_DIR) not in sys.path:
+    sys.path.insert(0, str(STATUS_STUDIO_DIR))
+
+from studio import (  # noqa: E402
+    MAX_CLIP_DURATION as STUDIO_MAX_CLIP_DURATION,
+    MAX_SOURCE_BYTES as STUDIO_MAX_SOURCE_BYTES,
+    StatusStudioEngine,
+    serve_range_file as studio_serve_range_file,
+    serve_studio_static,
+)
+
+STATUS_STUDIO = StatusStudioEngine(data_dir=BASE_DIR / "data" / "status_studio")
 
 AUDIO_EXTENSIONS = {"mp3", "wma", "m4a", "wav", "ogg", "aac", "flac"}
 PLAYABLE_EXTENSIONS = {"mp3", "wma", "m4a", "wav", "ogg", "aac", "flac"}
@@ -1163,6 +1176,33 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         elif path.startswith("/api/stream/"):
             file_id = urllib.parse.unquote(path[len("/api/stream/"):])
             self.handle_stream_proxy(file_id)
+        elif path == "/api/status-studio/status":
+            self.send_json(200, {
+                "ok": True,
+                "standalone": False,
+                "ffmpeg": STATUS_STUDIO.has_ffmpeg(),
+                "maxClipSec": STUDIO_MAX_CLIP_DURATION,
+                "maxSourceBytes": STUDIO_MAX_SOURCE_BYTES,
+                "clips": STATUS_STUDIO.list_clips(),
+            })
+        elif path.startswith("/api/status-studio/sources/"):
+            name = path.rsplit("/", 1)[-1]
+            p = STATUS_STUDIO.get_source_path(name)
+            if not p:
+                self.send_json(404, {"error": "Source not found."})
+                return
+            ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+            studio_serve_range_file(self, p, ctype, download=False)
+        elif path.startswith("/api/status-studio/clips/"):
+            name = path.rsplit("/", 1)[-1]
+            p, ctype = STATUS_STUDIO.get_clip_file(name)
+            if not p:
+                self.send_json(404, {"error": "Clip not found or expired."})
+                return
+            studio_serve_range_file(self, p, ctype, download=(qs.get("download", ["0"])[0] == "1"))
+        elif path == "/status-studio" or path.startswith("/status-studio/"):
+            rel = path[len("/status-studio"):]
+            serve_studio_static(self, rel)
         elif path.startswith("/api/"):
             self.send_json(404, {"error": "API endpoint not found."})
         else:
@@ -1209,6 +1249,22 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
                 self.handle_toggle_favorite()
             elif path == "/api/progress":
                 self.handle_save_progress()
+            elif path == "/api/status-studio/upload":
+                filename = urllib.parse.unquote(self.headers.get("X-Source-Filename") or "media.mp3")
+                length = int(self.headers.get("Content-Length") or "0")
+                res = STATUS_STUDIO.save_uploaded_source(filename, self.rfile, length)
+                self.send_json(201, res)
+            elif path == "/api/status-studio/cut":
+                self.handle_status_studio_cut()
+            elif path == "/api/status-studio/whatsapp":
+                body = self.read_json_body()
+                res = STATUS_STUDIO.build_whatsapp_share_url(
+                    body.get("mobile") or "",
+                    body.get("caption") or "",
+                    body.get("title") or "",
+                    body.get("clipUrl") or "",
+                )
+                self.send_json(200, res)
             else:
                 self.send_json(404, {"error": "API endpoint not found."})
         except ValueError as e:
@@ -1240,7 +1296,11 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         m_track = re.match(r"^/api/playlists/(\d+)/tracks/(.+)$", parsed.path)
         m_pl = re.match(r"^/api/playlists/(\d+)$", parsed.path)
-        if m_track:
+        m_clip = re.match(r"^/api/status-studio/clips/([a-f0-9]+)$", parsed.path)
+        if m_clip:
+            ok = STATUS_STUDIO.delete_clip(m_clip.group(1))
+            self.send_json(200 if ok else 404, {"ok": ok})
+        elif m_track:
             self.handle_remove_track_from_playlist(int(m_track.group(1)), urllib.parse.unquote(m_track.group(2)))
         elif m_pl:
             self.handle_delete_playlist(int(m_pl.group(1)))
@@ -2204,6 +2264,63 @@ class BaytulemanHandler(BaseHTTPRequestHandler):
             return
         set_stored_drive_refresh_token("")
         self.send_json(200, {"ok": True})
+
+    def handle_status_studio_cut(self) -> None:
+        body = self.read_json_body()
+        src_id = (body.get("sourceId") or "").strip()
+        src_ext = (body.get("sourceExt") or "").strip().lower()
+        src_url = (body.get("sourceUrl") or "").strip()
+        track_id = (body.get("trackId") or "").strip()
+        source_is_video = bool(body.get("isVideo"))
+        source = ""
+
+        if track_id:
+            if track_id.startswith("local_upload:"):
+                uid = int(track_id.split(":", 1)[1])
+                conn = get_db()
+                try:
+                    row = conn.execute("SELECT stored_filename FROM uploads WHERE id = ? AND status = 'approved'", (uid,)).fetchone()
+                finally:
+                    conn.close()
+                if not row or not row["stored_filename"]:
+                    raise ValueError("Selected library track is not available.")
+                source = str(UPLOADS_DIR / row["stored_filename"])
+            else:
+                if not re.match(r"^[A-Za-z0-9_-]{10,}$", track_id):
+                    raise ValueError("Invalid library track ID.")
+                cached = TRANSCODE_DIR / f"drive_{re.sub(r'[^A-Za-z0-9_-]+', '_', track_id)}.mp3"
+                if cached.exists() and cached.stat().st_size > 1024:
+                    source = str(cached)
+                elif DRIVE_API_KEY:
+                    source = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(track_id)}?alt=media&key={urllib.parse.quote(DRIVE_API_KEY)}"
+                else:
+                    raise ValueError("Library audio source is unavailable right now.")
+            source_is_video = False
+        elif src_id and src_ext:
+            p = STATUS_STUDIO.get_source_path(f"{src_id}.{src_ext}")
+            if not p:
+                raise ValueError("Uploaded source file expired. Please upload again.")
+            source = str(p)
+            source_is_video = STATUS_STUDIO.has_video_stream(source)
+        elif src_url.startswith(("http://", "https://")):
+            source = src_url
+        else:
+            raise ValueError("Please upload a file, choose a library track, or paste a valid URL.")
+
+        clip = STATUS_STUDIO.create_clip(
+            source=source,
+            start_sec=float(body.get("startSec") or 0),
+            end_sec=float(body.get("endSec") or 30),
+            mode=body.get("mode") or "status_video",
+            title=body.get("title") or "Baytul-Eman",
+            subtitle=body.get("subtitle") if body.get("subtitle") is not None else "Life for souls",
+            fade=bool(body.get("fade", True)),
+            source_is_video=source_is_video,
+            base_url=self._get_origin(),
+            mobile=body.get("mobile") or "",
+            caption=body.get("caption") or "",
+        )
+        self.send_json(201, {"clip": clip})
 
     def handle_get_playlists(self) -> None:
         user = self.require_user()

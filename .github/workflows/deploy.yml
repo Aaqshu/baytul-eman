@@ -24,10 +24,14 @@ jobs:
           python-version: "3.11"
 
       - name: Validate Python syntax
-        run: python3 -m py_compile server.py
+        run: |
+          python3 -m py_compile server.py
+          python3 -m py_compile whatsapp-status-studio/studio.py
 
       - name: Validate frontend JS syntax
-        run: node --check public/app.js
+        run: |
+          node --check public/app.js
+          node --check whatsapp-status-studio/public/studio.js
 
       - name: Validate deploy scripts syntax
         run: |
@@ -93,7 +97,7 @@ jobs:
 
           # Stream ONLY application code (never touches .env, data/, or uploads/)
           tar -czf - \
-            server.py public render.yaml README.md .env.example \
+            server.py public whatsapp-status-studio render.yaml README.md .env.example \
             | $SSH_CMD "tar -xzf - -C '${CONTABO_DIR}'"
 
           # Restart systemd service & verify /api/health
