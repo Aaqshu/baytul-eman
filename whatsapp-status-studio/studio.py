@@ -249,8 +249,7 @@ class StatusStudioEngine:
         is_http = source.startswith(("http://", "https://"))
 
         cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-        if is_http:
-            cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        http_opts = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] if is_http else []
 
         fade_dur = min(1.0, duration / 6.0)
         fade_out_start = max(0.0, duration - fade_dur)
@@ -261,7 +260,7 @@ class StatusStudioEngine:
         af_str = ",".join(af_parts) if af_parts else "anull"
 
         if mode == "audio_mp3":
-            cmd += [
+            cmd += http_opts + [
                 "-ss", f"{start:.3f}",
                 "-t", f"{duration:.3f}",
                 "-i", source,
@@ -275,7 +274,7 @@ class StatusStudioEngine:
         elif mode == "video_clip" and source_is_video:
             # Trim video cleanly (vertical crop option handled by status_video; keep original aspect here)
             vf = "scale='min(1280,iw)':-2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2"
-            cmd += [
+            cmd += http_opts + [
                 "-ss", f"{start:.3f}",
                 "-t", f"{duration:.3f}",
                 "-i", source,
@@ -306,7 +305,7 @@ class StatusStudioEngine:
                     )
                     + "[vout]",
                 )
-            cmd += [
+            cmd += http_opts + [
                 "-ss", f"{start:.3f}",
                 "-t", f"{duration:.3f}",
                 "-i", source,
@@ -347,6 +346,7 @@ class StatusStudioEngine:
             )
             cmd += [
                 "-f", "lavfi", "-i", bg_src,
+            ] + http_opts + [
                 "-ss", f"{start:.3f}",
                 "-t", f"{duration:.3f}",
                 "-i", source,
